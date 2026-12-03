@@ -109,6 +109,10 @@
       "TestAccMegaportIX_Basic",
       "TestAccMegaportIX_PromoCode",
       "TestAccMegaportIX_Upgrade"
+    ],
+    "ip-address": [
+      "TestAccMegaportIPAddress_Basic",
+      "TestAccMegaportIPAddress_ForceNew"
     ]
   },
   "excluded": {
