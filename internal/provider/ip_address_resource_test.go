@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"testing"
 
@@ -89,6 +90,25 @@ func TestAccMegaportIPAddress_Basic(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "resource_tags.key1", "value1-updated"),
 					resource.TestCheckResourceAttr(resourceName, "resource_tags.key2", "value2"),
 				),
+			},
+		},
+	})
+}
+
+// TestAccMegaportIPAddress_InvalidMaskLength checks that a mask length invalid
+// for the IP family is rejected at plan time, before any order is placed.
+func TestAccMegaportIPAddress_InvalidMaskLength(t *testing.T) {
+	t.Parallel()
+	defer acquireAccTestSlot(t)()
+	name := RandomTestName()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// /20 is not a valid IPV4 mask (24-30); the plan fails before any API call.
+				Config:      ipAddressConfig(name, 1, 20, `        "key1" = "value1"`),
+				ExpectError: regexp.MustCompile("Invalid mask length for IP family"),
 			},
 		},
 	})

@@ -112,6 +112,7 @@
     ],
     "ip-address": [
       "TestAccMegaportIPAddress_Basic",
+      "TestAccMegaportIPAddress_InvalidMaskLength",
       "TestAccMegaportIPAddress_ForceNew"
     ]
   },

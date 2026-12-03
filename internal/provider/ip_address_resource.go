@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ var (
 	_ resource.Resource                = &ipAddressResource{}
 	_ resource.ResourceWithConfigure   = &ipAddressResource{}
 	_ resource.ResourceWithImportState = &ipAddressResource{}
+	_ resource.ResourceWithModifyPlan  = &ipAddressResource{}
 )
 
 // ipAddressResourceModel maps the resource schema data.
@@ -594,4 +596,46 @@ func (r *ipAddressResource) Configure(_ context.Context, req resource.ConfigureR
 
 func (r *ipAddressResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("product_uid"), req, resp)
+}
+
+// ModifyPlan rejects a mask length that isn't valid for the chosen IP family at
+// plan time, rather than waiting for the order to be rejected on apply. IPV4
+// blocks use a /24 to /30 mask; IPV6 blocks use /48, /56, /60 or /64. Fields
+// that are unknown (e.g. driven by another resource) or absent are left to the
+// server to validate.
+func (r *ipAddressResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+
+	var plan ipAddressResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.IPFamily.IsUnknown() || plan.IPFamily.IsNull() ||
+		plan.MaskLength.IsUnknown() || plan.MaskLength.IsNull() {
+		return
+	}
+
+	family := plan.IPFamily.ValueString()
+	mask := plan.MaskLength.ValueInt64()
+
+	var valid bool
+	switch family {
+	case megaport.IPAddressFamilyIPv4:
+		valid = mask >= 24 && mask <= 30
+	case megaport.IPAddressFamilyIPv6:
+		valid = slices.Contains([]int64{48, 56, 60, 64}, mask)
+	default:
+		return // an unknown family is already caught by the schema validator
+	}
+
+	if !valid {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("mask_length"),
+			"Invalid mask length for IP family",
+			fmt.Sprintf("mask_length %d is not valid for %s. IPV4 allows a /24 to /30 mask; IPV6 allows /48, /56, /60 or /64.", mask, family),
+		)
+	}
 }
