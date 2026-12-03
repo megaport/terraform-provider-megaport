@@ -40,7 +40,7 @@ resource "megaport_ip_address" "example" {
 ### Optional
 
 - `auto_renew_term` (Boolean) Whether the block auto-renews for another term instead of rolling to month-to-month. Defaults to the company setting when omitted.
-- `contract_term_months` (Number) The contract term in months. Only 12 is offered at order time; the block rolls to month-to-month at term end.
+- `contract_term_months` (Number) The contract term in months. Only 12 is offered at order time; the block rolls to month-to-month at term end. Changing this value re-terms the block, starting a new contract from today.
 - `projected_utilization_months` (Number) Projected number of months the block will be utilised, supporting the RIR justification. Fixed at order time; changing it replaces the block.
 - `purpose` (String) RIR justification describing the intended use of the allocation. Fixed at order time; changing it replaces the block.
 - `remark` (String) A free-text remark recorded against the order. Fixed at order time; changing it replaces the block.

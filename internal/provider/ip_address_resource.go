@@ -188,7 +188,7 @@ func (r *ipAddressResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				},
 			},
 			"contract_term_months": schema.Int64Attribute{
-				Description: "The contract term in months. Only 12 is offered at order time; the block rolls to month-to-month at term end.",
+				Description: "The contract term in months. Only 12 is offered at order time; the block rolls to month-to-month at term end. Changing this value re-terms the block, starting a new contract from today.",
 				Optional:    true,
 				Computed:    true,
 				Validators: []validator.Int64{
@@ -512,7 +512,11 @@ func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateReque
 	if !plan.ServiceLevelReference.IsNull() && !plan.ServiceLevelReference.IsUnknown() {
 		updateReq.ServiceLevelReference = megaport.PtrTo(plan.ServiceLevelReference.ValueString())
 	}
-	if !plan.ContractTermMonths.IsNull() && !plan.ContractTermMonths.IsUnknown() {
+	// Only re-term when the term actually changed. contract_term_months is
+	// computed, so the plan always carries a value; sending the current term
+	// back on an unrelated update (such as a rename) would restart the contract.
+	if !plan.ContractTermMonths.Equal(state.ContractTermMonths) &&
+		!plan.ContractTermMonths.IsNull() && !plan.ContractTermMonths.IsUnknown() {
 		updateReq.Term = megaport.PtrTo(int(plan.ContractTermMonths.ValueInt64()))
 	}
 
