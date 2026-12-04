@@ -73,9 +73,20 @@ func ixTestSchema(t *testing.T, r *ixResource) (tfsdk.Plan, tfsdk.State) {
 
 func runIXUpdate(t *testing.T, plan, state ixResourceModel, live *megaport.IX) (ixResourceModel, *MockIXService) {
 	t.Helper()
+	resp, mock := runIXUpdateWith(t, plan, state, live, nil)
+	require.False(t, resp.Diagnostics.HasError(), "unexpected diagnostics: %v", resp.Diagnostics.Errors())
+
+	var got ixResourceModel
+	require.False(t, resp.State.Get(context.Background(), &got).HasError())
+	return got, mock
+}
+
+// runIXUpdateWith is runIXUpdate with a product list, and it leaves the diagnostics to the caller.
+func runIXUpdateWith(t *testing.T, plan, state ixResourceModel, live *megaport.IX, products *MockProductService) (*fwresource.UpdateResponse, *MockIXService) {
+	t.Helper()
 	ctx := context.Background()
 	mock := &MockIXService{GetIXResult: live}
-	r := &ixResource{client: &megaport.Client{IXService: mock}}
+	r := &ixResource{client: &megaport.Client{IXService: mock, ProductService: products}}
 
 	tfPlan, tfState := ixTestSchema(t, r)
 	require.False(t, tfPlan.Set(ctx, &plan).HasError())
@@ -83,11 +94,7 @@ func runIXUpdate(t *testing.T, plan, state ixResourceModel, live *megaport.IX) (
 
 	resp := &fwresource.UpdateResponse{State: tfState}
 	r.Update(ctx, fwresource.UpdateRequest{Plan: tfPlan, State: tfState}, resp)
-	require.False(t, resp.Diagnostics.HasError(), "unexpected diagnostics: %v", resp.Diagnostics.Errors())
-
-	var got ixResourceModel
-	require.False(t, resp.State.Get(ctx, &got).HasError())
-	return got, mock
+	return resp, mock
 }
 
 func modifyIXPlan(t *testing.T, config, plan, state ixResourceModel) (ixResourceModel, diag.Diagnostics) {
@@ -380,26 +387,133 @@ func TestIXUpdateRecordsNewMAC(t *testing.T) {
 	assert.Equal(t, ixTestMACNew, got.MACAddress.ValueString())
 }
 
-func TestIXUpdateRequestedProductUID(t *testing.T) {
+// TestIXUpdateLooksUpANullRequestedProductUID covers apply with -refresh=false on state from the previous release.
+func TestIXUpdateLooksUpANullRequestedProductUID(t *testing.T) {
+	t.Parallel()
+	state := ixTestModel()
+	state.RequestedProductUID = types.StringNull()
+
+	t.Run("configuration names the real product", func(t *testing.T) {
+		t.Parallel()
+		resp, mock := runIXUpdateWith(t, ixTestModel(), state, ixTestAPI(), ixTestProducts())
+		require.False(t, resp.Diagnostics.HasError(), "unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		assert.Empty(t, mock.GotUpdateIXReqs)
+		var got ixResourceModel
+		require.False(t, resp.State.Get(context.Background(), &got).HasError())
+		assert.Equal(t, ixTestPortUID, got.RequestedProductUID.ValueString())
+	})
+
+	t.Run("configuration names another product", func(t *testing.T) {
+		t.Parallel()
+		plan := ixTestModel()
+		plan.RequestedProductUID = types.StringValue("other-port-uid")
+		plan.ProductName = types.StringValue("renamed")
+		resp, mock := runIXUpdateWith(t, plan, state, ixTestAPI(), ixTestProducts())
+		require.Len(t, resp.Diagnostics.Errors(), 1)
+		assert.Equal(t, "Cannot change requested_product_uid", resp.Diagnostics.Errors()[0].Summary())
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ixTestPortUID)
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "other-port-uid")
+		assert.Empty(t, mock.GotUpdateIXReqs)
+	})
+
+	t.Run("no product lists the IX", func(t *testing.T) {
+		t.Parallel()
+		plan := ixTestModel()
+		plan.ProductName = types.StringValue("renamed")
+		resp, mock := runIXUpdateWith(t, plan, state, ixTestAPI(), &MockProductService{})
+		require.Len(t, resp.Diagnostics.Errors(), 1)
+		assert.Equal(t, "Error updating IX", resp.Diagnostics.Errors()[0].Summary())
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ixReadTestUID)
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "no product lists the IX")
+		assert.Empty(t, mock.GotUpdateIXReqs)
+	})
+
+	t.Run("state has no product_uid", func(t *testing.T) {
+		t.Parallel()
+		noUID := state
+		noUID.ProductUID = types.StringValue("")
+		plan := ixTestModel()
+		plan.ProductName = types.StringValue("renamed")
+		resp, mock := runIXUpdateWith(t, plan, noUID, ixTestAPI(), ixTestProducts())
+		require.Len(t, resp.Diagnostics.Errors(), 1)
+		assert.Equal(t, "Error updating IX", resp.Diagnostics.Errors()[0].Summary())
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "State has no product_uid")
+		assert.Empty(t, mock.GotUpdateIXReqs)
+	})
+}
+
+func TestIXModifyPlanChecksRequestedProductUID(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name  string
-		state types.String
-		want  string
+		name    string
+		state   types.String
+		plan    types.String
+		wantErr bool
 	}{
-		{"null after import takes the plan", types.StringNull(), ixTestPortUID},
-		{"set keeps the state", types.StringValue("other-port-uid"), "other-port-uid"},
+		{"same product", types.StringValue(ixTestPortUID), types.StringValue(ixTestPortUID), false},
+		{"another product", types.StringValue(ixTestPortUID), types.StringValue("other-port-uid"), true},
+		{"unknown until apply", types.StringValue(ixTestPortUID), types.StringUnknown(), false},
+		{"state not recorded yet", types.StringNull(), types.StringValue(ixTestPortUID), false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			state := ixTestModel()
 			state.RequestedProductUID = tc.state
+			plan := ixTestModel()
+			plan.RequestedProductUID = tc.plan
 
-			got, mock := runIXUpdate(t, ixTestModel(), state, ixTestAPI())
+			_, diags := modifyIXPlan(t, plan, plan, state)
 
-			assert.Empty(t, mock.GotUpdateIXReqs)
-			assert.Equal(t, tc.want, got.RequestedProductUID.ValueString())
+			if !tc.wantErr {
+				assert.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
+				return
+			}
+			require.Len(t, diags.Errors(), 1)
+			assert.Equal(t, "Cannot change requested_product_uid", diags.Errors()[0].Summary())
+			assert.Contains(t, diags.Errors()[0].Detail(), ixReadTestUID)
+			assert.Contains(t, diags.Errors()[0].Detail(), ixTestPortUID)
+			assert.Contains(t, diags.Errors()[0].Detail(), "other-port-uid")
+			withPath, ok := diags.Errors()[0].(diag.DiagnosticWithPath)
+			require.True(t, ok)
+			assert.Equal(t, path.Root("requested_product_uid"), withPath.Path())
+		})
+	}
+}
+
+// After an import, Read records the product that lists the IX, and the plan
+// rejects a configuration that names another product.
+func TestIXImportThenPlanChecksTheProduct(t *testing.T) {
+	t.Parallel()
+	resp, _ := runIXRead(t, &megaport.IX{ProductUID: ixReadTestUID, ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}, nil)
+	require.False(t, resp.Diagnostics.HasError(), "unexpected diagnostics: %v", resp.Diagnostics.Errors())
+	var imported ixResourceModel
+	require.False(t, resp.State.Get(context.Background(), &imported).HasError())
+	require.Equal(t, ixTestPortUID, imported.RequestedProductUID.ValueString())
+
+	tests := []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{"configuration names the real product", ixTestPortUID, false},
+		{"configuration names another product", "other-port-uid", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan := imported
+			plan.RequestedProductUID = types.StringValue(tc.config)
+
+			_, diags := modifyIXPlan(t, plan, plan, imported)
+
+			if !tc.wantErr {
+				assert.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
+				return
+			}
+			require.Len(t, diags.Errors(), 1)
+			assert.Contains(t, diags.Errors()[0].Detail(), ixTestPortUID)
+			assert.Contains(t, diags.Errors()[0].Detail(), tc.config)
 		})
 	}
 }
@@ -478,6 +592,9 @@ func TestIXCreateSendsSettingsInFollowUpUpdate(t *testing.T) {
 		var uid types.String
 		require.False(t, resp.State.GetAttribute(context.Background(), path.Root("product_uid"), &uid).HasError())
 		assert.Equal(t, ixReadTestUID, uid.ValueString())
+		var requested types.String
+		require.False(t, resp.State.GetAttribute(context.Background(), path.Root("requested_product_uid"), &requested).HasError())
+		assert.Equal(t, set.RequestedProductUID.ValueString(), requested.ValueString())
 	})
 }
 
