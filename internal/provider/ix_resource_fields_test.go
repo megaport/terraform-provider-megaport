@@ -427,6 +427,19 @@ func TestIXUpdateLooksUpANullRequestedProductUID(t *testing.T) {
 		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "no product lists the IX")
 		assert.Empty(t, mock.GotUpdateIXReqs)
 	})
+
+	t.Run("state has no product_uid", func(t *testing.T) {
+		t.Parallel()
+		noUID := state
+		noUID.ProductUID = types.StringValue("")
+		plan := ixTestModel()
+		plan.ProductName = types.StringValue("renamed")
+		resp, mock := runIXUpdateWith(t, plan, noUID, ixTestAPI(), ixTestProducts())
+		require.Len(t, resp.Diagnostics.Errors(), 1)
+		assert.Equal(t, "Error updating IX", resp.Diagnostics.Errors()[0].Summary())
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "State has no product_uid")
+		assert.Empty(t, mock.GotUpdateIXReqs)
+	})
 }
 
 func TestIXModifyPlanChecksRequestedProductUID(t *testing.T) {

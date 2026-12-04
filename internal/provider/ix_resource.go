@@ -842,6 +842,10 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 
 	// Apply with -refresh=false skips Read, so state from the previous release can still hold a null requested_product_uid.
 	if state.RequestedProductUID.IsNull() {
+		if state.ProductUID.ValueString() == "" {
+			resp.Diagnostics.AddError("Error updating IX", "State has no product_uid for the IX, so Update cannot look up its product.")
+			return
+		}
 		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating IX",
