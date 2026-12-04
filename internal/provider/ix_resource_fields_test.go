@@ -380,26 +380,90 @@ func TestIXUpdateRecordsNewMAC(t *testing.T) {
 	assert.Equal(t, ixTestMACNew, got.MACAddress.ValueString())
 }
 
-func TestIXUpdateRequestedProductUID(t *testing.T) {
+// Read records the product, so Update must leave requested_product_uid as the state holds it.
+func TestIXUpdateLeavesRequestedProductUID(t *testing.T) {
+	t.Parallel()
+	state := ixTestModel()
+	state.RequestedProductUID = types.StringNull()
+
+	got, mock := runIXUpdate(t, ixTestModel(), state, ixTestAPI())
+
+	assert.Empty(t, mock.GotUpdateIXReqs)
+	assert.True(t, got.RequestedProductUID.IsNull())
+}
+
+func TestIXModifyPlanChecksRequestedProductUID(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name  string
-		state types.String
-		want  string
+		name    string
+		state   types.String
+		plan    types.String
+		wantErr bool
 	}{
-		{"null after import takes the plan", types.StringNull(), ixTestPortUID},
-		{"set keeps the state", types.StringValue("other-port-uid"), "other-port-uid"},
+		{"same product", types.StringValue(ixTestPortUID), types.StringValue(ixTestPortUID), false},
+		{"another product", types.StringValue(ixTestPortUID), types.StringValue("other-port-uid"), true},
+		{"unknown until apply", types.StringValue(ixTestPortUID), types.StringUnknown(), false},
+		{"state not recorded yet", types.StringNull(), types.StringValue(ixTestPortUID), false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			state := ixTestModel()
 			state.RequestedProductUID = tc.state
+			plan := ixTestModel()
+			plan.RequestedProductUID = tc.plan
 
-			got, mock := runIXUpdate(t, ixTestModel(), state, ixTestAPI())
+			_, diags := modifyIXPlan(t, plan, plan, state)
 
-			assert.Empty(t, mock.GotUpdateIXReqs)
-			assert.Equal(t, tc.want, got.RequestedProductUID.ValueString())
+			if !tc.wantErr {
+				assert.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
+				return
+			}
+			require.Len(t, diags.Errors(), 1)
+			assert.Equal(t, "Cannot change requested_product_uid", diags.Errors()[0].Summary())
+			assert.Contains(t, diags.Errors()[0].Detail(), ixReadTestUID)
+			assert.Contains(t, diags.Errors()[0].Detail(), ixTestPortUID)
+			assert.Contains(t, diags.Errors()[0].Detail(), "other-port-uid")
+			withPath, ok := diags.Errors()[0].(diag.DiagnosticWithPath)
+			require.True(t, ok)
+			assert.Equal(t, path.Root("requested_product_uid"), withPath.Path())
+		})
+	}
+}
+
+// After an import, Read records the product that lists the IX, and the plan
+// rejects a configuration that names another product.
+func TestIXImportThenPlanChecksTheProduct(t *testing.T) {
+	t.Parallel()
+	resp, _ := runIXRead(t, &megaport.IX{ProductUID: ixReadTestUID, ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}, nil)
+	require.False(t, resp.Diagnostics.HasError(), "unexpected diagnostics: %v", resp.Diagnostics.Errors())
+	var imported ixResourceModel
+	require.False(t, resp.State.Get(context.Background(), &imported).HasError())
+	require.Equal(t, ixTestPortUID, imported.RequestedProductUID.ValueString())
+
+	tests := []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{"configuration names the real product", ixTestPortUID, false},
+		{"configuration names another product", "other-port-uid", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan := imported
+			plan.RequestedProductUID = types.StringValue(tc.config)
+
+			_, diags := modifyIXPlan(t, plan, plan, imported)
+
+			if !tc.wantErr {
+				assert.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
+				return
+			}
+			require.Len(t, diags.Errors(), 1)
+			assert.Contains(t, diags.Errors()[0].Detail(), ixTestPortUID)
+			assert.Contains(t, diags.Errors()[0].Detail(), tc.config)
 		})
 	}
 }
@@ -478,6 +542,9 @@ func TestIXCreateSendsSettingsInFollowUpUpdate(t *testing.T) {
 		var uid types.String
 		require.False(t, resp.State.GetAttribute(context.Background(), path.Root("product_uid"), &uid).HasError())
 		assert.Equal(t, ixReadTestUID, uid.ValueString())
+		var requested types.String
+		require.False(t, resp.State.GetAttribute(context.Background(), path.Root("requested_product_uid"), &requested).HasError())
+		assert.Equal(t, set.RequestedProductUID.ValueString(), requested.ValueString())
 	})
 }
 

@@ -1319,11 +1319,14 @@ func TestFillVrouterPartnerConfigsOnImport_NoVrouterConnections(t *testing.T) {
 	assert.True(t, state.BEndPartnerConfig.IsNull())
 }
 
-// MockProductService stubs the Products API. Only GetProductType is exercised;
-// the rest satisfy the interface.
+// MockProductService stubs the Products API. Only GetProductType and
+// ListProducts are exercised; the rest satisfy the interface.
 type MockProductService struct {
 	GetProductTypeFunc         func(ctx context.Context, productUID string) (string, error)
 	CapturedGetProductTypeUIDs []string
+	ListProductsResult         []megaport.Product
+	ListProductsErr            error
+	ListProductsCalls          int
 }
 
 func (m *MockProductService) GetProductType(ctx context.Context, productUID string) (string, error) {
@@ -1339,7 +1342,8 @@ func (m *MockProductService) ExecuteOrder(ctx context.Context, requestBody inter
 }
 
 func (m *MockProductService) ListProducts(ctx context.Context) ([]megaport.Product, error) {
-	return nil, nil
+	m.ListProductsCalls++
+	return m.ListProductsResult, m.ListProductsErr
 }
 
 func (m *MockProductService) ModifyProduct(ctx context.Context, req *megaport.ModifyProductRequest) (*megaport.ModifyProductResponse, error) {

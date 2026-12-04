@@ -83,6 +83,7 @@ removed {
 `
 
 	resourceName := "megaport_ix.test_ix"
+	const wrongProductUID = "00000000-0000-0000-0000-000000000000"
 
 	// Holds the UID across the forget step.
 	var ixUID string
@@ -132,7 +133,7 @@ removed {
 					}
 					return rawState["product_uid"], nil
 				},
-				ImportStateVerifyIgnore: []string{"last_updated", "requested_product_uid", "contract_start_date", "contract_end_date", "live_date", "resources", "provisioning_status"},
+				ImportStateVerifyIgnore: []string{"last_updated", "contract_start_date", "contract_end_date", "live_date", "resources", "provisioning_status"},
 			},
 			{
 				Config: configUpdated,
@@ -162,8 +163,13 @@ removed {
 					return ixUID, nil
 				},
 			},
-			// Apply after the import. The import leaves requested_product_uid
-			// null, and the apply has to record it without a replace.
+			// The import records the real product, so a configuration that names
+			// another product fails at plan time.
+			{
+				Config:      strings.Replace(configUpdated, "megaport_port.test_port.product_uid", fmt.Sprintf("%q", wrongProductUID), 1),
+				ExpectError: regexp.MustCompile("Cannot change requested_product_uid"),
+			},
+			// Apply after the import. The plan has to be a no-op for the product.
 			{
 				Config: configUpdated,
 				Check: resource.ComposeTestCheckFunc(

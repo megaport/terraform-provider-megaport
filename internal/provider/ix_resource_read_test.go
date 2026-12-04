@@ -32,14 +32,33 @@ func ixAPIError(statusCode int, message string) *megaport.ErrorResponse {
 	}
 }
 
+// ixTestProducts lists ixReadTestUID under the second of two ports, so a lookup
+// that takes the first product fails.
+func ixTestProducts() *MockProductService {
+	return &MockProductService{ListProductsResult: []megaport.Product{
+		&megaport.Port{UID: "other-port-uid", AssociatedIXs: []*megaport.IX{{ProductUID: "other-ix-uid"}}},
+		&megaport.Port{UID: ixTestPortUID, AssociatedIXs: []*megaport.IX{{ProductUID: "other-ix-uid"}, {ProductUID: ixReadTestUID}}},
+	}}
+}
+
 // runIXRead drives ixResource.Read against a stubbed GetIX, and returns the
 // response alongside the state it started from so callers can assert the state
-// was either cleared or left exactly as it was.
+// was either cleared or left exactly as it was. The state starts as an import
+// leaves it, with requested_product_uid null.
 func runIXRead(t *testing.T, ix *megaport.IX, getIXErr error) (*fwresource.ReadResponse, tftypes.Value) {
+	t.Helper()
+	return runIXReadWith(t, ix, getIXErr, ixTestProducts(), "")
+}
+
+// runIXReadWith is runIXRead with the product list and the state's requested_product_uid (empty for null).
+func runIXReadWith(t *testing.T, ix *megaport.IX, getIXErr error, products *MockProductService, requestedUID string) (*fwresource.ReadResponse, tftypes.Value) {
 	t.Helper()
 	ctx := context.Background()
 
-	r := &ixResource{client: &megaport.Client{IXService: &MockIXService{GetIXResult: ix, GetIXErr: getIXErr}}}
+	r := &ixResource{client: &megaport.Client{
+		IXService:      &MockIXService{GetIXResult: ix, GetIXErr: getIXErr},
+		ProductService: products,
+	}}
 
 	schemaResp := fwresource.SchemaResponse{}
 	r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
@@ -51,6 +70,9 @@ func runIXRead(t *testing.T, ix *megaport.IX, getIXErr error) (*fwresource.ReadR
 	stateAttrs := nullValueMap(schemaObjType)
 	stateAttrs["product_uid"] = tftypes.NewValue(tftypes.String, ixReadTestUID)
 	stateAttrs["product_name"] = tftypes.NewValue(tftypes.String, "test-ix")
+	if requestedUID != "" {
+		stateAttrs["requested_product_uid"] = tftypes.NewValue(tftypes.String, requestedUID)
+	}
 	stateVal := tftypes.NewValue(schemaObjType, stateAttrs)
 
 	state := tfsdk.State{Schema: s, Raw: stateVal}
@@ -139,6 +161,65 @@ func TestIXReadClearsStateOnDecommissioned(t *testing.T) {
 
 			assert.False(t, resp.Diagnostics.HasError(), "expected no diagnostic, got: %v", resp.Diagnostics.Errors())
 			assert.Equal(t, tc.wantAbsent, resp.State.Raw.IsNull(), "unexpected state presence for status %q", tc.status)
+		})
+	}
+}
+
+// An import leaves requested_product_uid null, so Read takes it from the
+// product that lists the IX.
+func TestIXReadFillsRequestedProductUIDAfterImport(t *testing.T) {
+	t.Parallel()
+	ix := &megaport.IX{ProductUID: ixReadTestUID, ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}
+
+	resp, _ := runIXRead(t, ix, nil)
+
+	require.False(t, resp.Diagnostics.HasError(), "expected no diagnostic, got: %v", resp.Diagnostics.Errors())
+	var got ixResourceModel
+	require.False(t, resp.State.Get(context.Background(), &got).HasError())
+	assert.Equal(t, ixTestPortUID, got.RequestedProductUID.ValueString())
+}
+
+// A refresh of an IX that already holds the UID must not list every product.
+func TestIXReadKeepsRequestedProductUID(t *testing.T) {
+	t.Parallel()
+	ix := &megaport.IX{ProductUID: ixReadTestUID, ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}
+	products := ixTestProducts()
+
+	resp, _ := runIXReadWith(t, ix, nil, products, "state-port-uid")
+
+	require.False(t, resp.Diagnostics.HasError(), "expected no diagnostic, got: %v", resp.Diagnostics.Errors())
+	var got ixResourceModel
+	require.False(t, resp.State.Get(context.Background(), &got).HasError())
+	assert.Equal(t, "state-port-uid", got.RequestedProductUID.ValueString())
+	assert.Zero(t, products.ListProductsCalls)
+}
+
+// Read must not guess the product when the list fails or omits the IX.
+func TestIXReadErrorsWhenItCannotFindTheProduct(t *testing.T) {
+	t.Parallel()
+	ix := &megaport.IX{ProductUID: ixReadTestUID, ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}
+
+	tests := []struct {
+		name       string
+		products   *MockProductService
+		wantDetail string
+	}{
+		{"list fails", &MockProductService{ListProductsErr: errors.New("products unavailable")}, "products unavailable"},
+		{"no product lists the IX", &MockProductService{ListProductsResult: []megaport.Product{
+			&megaport.Port{UID: ixTestPortUID, AssociatedIXs: []*megaport.IX{{ProductUID: "other-ix-uid"}}},
+		}}, "no product lists the IX"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp, stateVal := runIXReadWith(t, ix, nil, tc.products, "")
+
+			require.True(t, resp.Diagnostics.HasError(), "expected a diagnostic")
+			require.Len(t, resp.Diagnostics.Errors(), 1)
+			assert.Equal(t, "Error Reading IX", resp.Diagnostics.Errors()[0].Summary())
+			assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ixReadTestUID)
+			assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), tc.wantDetail)
+			assert.True(t, resp.State.Raw.Equal(stateVal), "expected state to be left untouched")
 		})
 	}
 }

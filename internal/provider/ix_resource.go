@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -667,6 +668,8 @@ func (r *ixResource) Create(ctx context.Context, req resource.CreateRequest, res
 	}
 
 	createdID := ixResp.TechnicalServiceUID
+	// Save the product UID now, so Read does not need to look it up after a failed create.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("requested_product_uid"), plan.RequestedProductUID)...)
 	if !saveCreatedUID(ctx, resp, "IX", plan.ProductName.ValueString(), createdID, err) {
 		return
 	}
@@ -750,6 +753,19 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	// Update the state with the IX info
 	state.fromAPI(ctx, ix)
 
+	// The IX read has no requested_product_uid, and an import leaves it null.
+	if state.RequestedProductUID.IsNull() {
+		productUID, err := r.findProductUID(ctx, state.ProductUID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error Reading IX",
+				"Could not find the product of IX "+state.ProductUID.ValueString()+": "+err.Error(),
+			)
+			return
+		}
+		state.RequestedProductUID = types.StringValue(productUID)
+	}
+
 	// Set refreshed state
 	diags = resp.State.Set(ctx, &state)
 	resp.Diagnostics.Append(diags...)
@@ -758,7 +774,24 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	}
 }
 
-// ModifyPlan handles an ASN change when state holds a default reverse_dns. It marks an unset
+// findProductUID returns the UID of the product that lists the IX in associatedIxs.
+func (r *ixResource) findProductUID(ctx context.Context, ixUID string) (string, error) {
+	products, err := r.client.ProductService.ListProducts(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, product := range products {
+		for _, ix := range product.GetAssociatedIXs() {
+			if ix.ProductUID == ixUID {
+				return product.GetUID(), nil
+			}
+		}
+	}
+	return "", errors.New("no product lists the IX")
+}
+
+// ModifyPlan rejects a requested_product_uid that differs from state, because an IX cannot move to another
+// product. It also handles an ASN change when state holds a default reverse_dns: it marks an unset
 // reverse_dns unknown, or rejects a Megaport reverse_dns in the configuration.
 func (r *ixResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
@@ -771,6 +804,13 @@ func (r *ixResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("reverse_dns"), &configReverseDNS)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !state.RequestedProductUID.IsNull() && !plan.RequestedProductUID.IsUnknown() && !plan.RequestedProductUID.Equal(state.RequestedProductUID) {
+		resp.Diagnostics.AddAttributeError(path.Root("requested_product_uid"), "Cannot change requested_product_uid",
+			fmt.Sprintf("State records IX %s on product %s, but the configuration names product %s. An IX cannot move to another product.",
+				state.ProductUID.ValueString(), state.RequestedProductUID.ValueString(), plan.RequestedProductUID.ValueString()))
 		return
 	}
 
@@ -867,10 +907,6 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 	state.ReverseDNS = plan.ReverseDNS
 	state.fromAPI(ctx, updatedIX)
 	state.PromoCode = plan.PromoCode
-	// The IX read has no parent product UID, so an import leaves it null.
-	if state.RequestedProductUID.IsNull() {
-		state.RequestedProductUID = plan.RequestedProductUID
-	}
 
 	// Persist the new state
 	diags := resp.State.Set(ctx, &state)
