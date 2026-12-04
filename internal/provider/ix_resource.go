@@ -755,7 +755,7 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 
 	// The IX read has no requested_product_uid, and an import leaves it null.
 	if state.RequestedProductUID.IsNull() {
-		productUID, err := r.findProductUID(ctx, state.ProductUID.ValueString())
+		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error Reading IX",
@@ -774,8 +774,8 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	}
 }
 
-// findProductUID returns the UID of the product that lists the IX in associatedIxs.
-func (r *ixResource) findProductUID(ctx context.Context, ixUID string) (string, error) {
+// findRequestedProductUID returns the UID of the product that lists the IX in associatedIxs.
+func (r *ixResource) findRequestedProductUID(ctx context.Context, ixUID string) (string, error) {
 	products, err := r.client.ProductService.ListProducts(ctx)
 	if err != nil {
 		return "", err
@@ -840,9 +840,9 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	// Apply with -refresh=false skips Read, so state from an import can still have no product.
+	// Apply with -refresh=false skips Read, so state from the previous release can still hold a null requested_product_uid.
 	if state.RequestedProductUID.IsNull() {
-		productUID, err := r.findProductUID(ctx, state.ProductUID.ValueString())
+		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating IX",
 				"Could not find the product of IX "+state.ProductUID.ValueString()+": "+err.Error())

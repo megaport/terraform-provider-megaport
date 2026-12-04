@@ -387,9 +387,8 @@ func TestIXUpdateRecordsNewMAC(t *testing.T) {
 	assert.Equal(t, ixTestMACNew, got.MACAddress.ValueString())
 }
 
-// Read records the product, so Update must leave requested_product_uid as the state holds it.
-// TestIXUpdateLooksUpANullProduct covers an apply with -refresh=false after an import.
-func TestIXUpdateLooksUpANullProduct(t *testing.T) {
+// TestIXUpdateLooksUpANullRequestedProductUID covers apply with -refresh=false on state from the previous release.
+func TestIXUpdateLooksUpANullRequestedProductUID(t *testing.T) {
 	t.Parallel()
 	state := ixTestModel()
 	state.RequestedProductUID = types.StringNull()
@@ -423,7 +422,9 @@ func TestIXUpdateLooksUpANullProduct(t *testing.T) {
 		plan.ProductName = types.StringValue("renamed")
 		resp, mock := runIXUpdateWith(t, plan, state, ixTestAPI(), &MockProductService{})
 		require.Len(t, resp.Diagnostics.Errors(), 1)
+		assert.Equal(t, "Error updating IX", resp.Diagnostics.Errors()[0].Summary())
 		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ixReadTestUID)
+		assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "no product lists the IX")
 		assert.Empty(t, mock.GotUpdateIXReqs)
 	})
 }
