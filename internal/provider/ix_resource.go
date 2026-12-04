@@ -840,6 +840,23 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
+	// Apply with -refresh=false skips Read, so state from an import can still have no product.
+	if state.RequestedProductUID.IsNull() {
+		productUID, err := r.findProductUID(ctx, state.ProductUID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error updating IX",
+				"Could not find the product of IX "+state.ProductUID.ValueString()+": "+err.Error())
+			return
+		}
+		if productUID != plan.RequestedProductUID.ValueString() {
+			resp.Diagnostics.AddAttributeError(path.Root("requested_product_uid"), "Cannot change requested_product_uid",
+				fmt.Sprintf("IX %s is on product %s, but the configuration names product %s. An IX cannot move to another product.",
+					state.ProductUID.ValueString(), productUID, plan.RequestedProductUID.ValueString()))
+			return
+		}
+		state.RequestedProductUID = types.StringValue(productUID)
+	}
+
 	// Create update request with only fields that have changed
 	updateReq := &megaport.UpdateIXRequest{
 		WaitForUpdate: true,
