@@ -759,7 +759,7 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error Reading IX",
-				"Could not find the product of IX "+state.ProductUID.ValueString()+": "+err.Error(),
+				fmt.Sprintf("Could not find the product of IX %s: %s", state.ProductUID.ValueString(), err),
 			)
 			return
 		}
@@ -845,7 +845,7 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating IX",
-				"Could not find the product of IX "+state.ProductUID.ValueString()+": "+err.Error())
+				fmt.Sprintf("Could not find the product of IX %s: %s", state.ProductUID.ValueString(), err))
 			return
 		}
 		if productUID != plan.RequestedProductUID.ValueString() {
