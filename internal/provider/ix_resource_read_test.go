@@ -195,6 +195,18 @@ func TestIXReadKeepsRequestedProductUID(t *testing.T) {
 }
 
 // Read must not guess the product when the list fails or omits the IX.
+func TestIXReadErrorsWhenTheAPIReturnsNoProductUID(t *testing.T) {
+	t.Parallel()
+	ix := &megaport.IX{ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}
+
+	resp, stateVal := runIXRead(t, ix, nil)
+
+	require.Len(t, resp.Diagnostics.Errors(), 1)
+	assert.Equal(t, "Error Reading IX", resp.Diagnostics.Errors()[0].Summary())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), "no product_uid")
+	assert.True(t, resp.State.Raw.Equal(stateVal), "expected state to be left untouched")
+}
+
 func TestIXReadErrorsWhenItCannotFindTheProduct(t *testing.T) {
 	t.Parallel()
 	ix := &megaport.IX{ProductUID: ixReadTestUID, ProductName: "test-ix", ProvisioningStatus: megaport.SERVICE_LIVE}

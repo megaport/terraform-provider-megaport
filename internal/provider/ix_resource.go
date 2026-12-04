@@ -755,6 +755,10 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 
 	// The IX read has no requested_product_uid, and an import leaves it null.
 	if state.RequestedProductUID.IsNull() {
+		if state.ProductUID.ValueString() == "" {
+			resp.Diagnostics.AddError("Error Reading IX", "The API returned no product_uid for the IX, so Read cannot look up its product.")
+			return
+		}
 		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError(
