@@ -19,7 +19,8 @@
       "TestAccMegaportSinglePort_Basic",
       "TestAccMegaportSinglePort_ContractTermUpdate",
       "TestAccMegaportSinglePort_CostCentreRemoval",
-      "TestAccMegaportSinglePort_PromoCode"
+      "TestAccMegaportSinglePort_PromoCode",
+      "TestAccMegaportSinglePort_TermChangeApproval"
     ],
     "mcr": [
       "TestAccMegaportMCRCustomASN_Basic",
