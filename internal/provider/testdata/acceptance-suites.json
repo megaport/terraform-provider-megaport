@@ -4,6 +4,11 @@
       "TestAccMegaportDCI_Basic",
       "TestAccMegaportDCI_CostCentreRemoval"
     ],
+    "ip-address": [
+      "TestAccMegaportIPAddress_Basic",
+      "TestAccMegaportIPAddress_ForceNew",
+      "TestAccMegaportIPAddress_InvalidMaskLength"
+    ],
     "ports": [
       "TestAccMegaportLAGPort_Basic",
       "TestAccMegaportLAGPort_ContractTermUpdate",
@@ -112,9 +117,6 @@
     ]
   },
   "excluded": {
-    "TestAccMegaportMVE_to_MVE_VXC": "NetAuto fails the VXC move between MVEs that the API spec allows, and teardown then fails on the stranded products",
-    "TestAccMegaportIPAddress_Basic": "The acceptance CI harness has no IP Address job yet and does not set the metro the tests order into; excluded until the harness runs the suite.",
-    "TestAccMegaportIPAddress_InvalidMaskLength": "The acceptance CI harness has no IP Address job yet and does not set the metro the tests order into; excluded until the harness runs the suite.",
-    "TestAccMegaportIPAddress_ForceNew": "The acceptance CI harness has no IP Address job yet and does not set the metro the tests order into; excluded until the harness runs the suite."
+    "TestAccMegaportMVE_to_MVE_VXC": "NetAuto fails the VXC move between MVEs that the API spec allows, and teardown then fails on the stranded products"
   }
 }
