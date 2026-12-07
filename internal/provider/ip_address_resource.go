@@ -360,7 +360,13 @@ func (r *ipAddressResource) Create(ctx context.Context, req resource.CreateReque
 	}
 	createdUID := created.ProductUID
 
-	if _, err := r.client.IPAddressService.ValidateIPAddressOrder(ctx, createdUID); err != nil {
+	// Save the UID now so a failure in validate, buy or the wait leaves a tracked
+	// (tainted) resource rather than an orphan the next apply would duplicate.
+	if !saveCreatedUID(ctx, resp, "IP Address", plan.ProductName.ValueString(), createdUID, nil) {
+		return
+	}
+
+	if err := r.client.IPAddressService.ValidateIPAddressOrder(ctx, createdUID); err != nil {
 		resp.Diagnostics.AddError(
 			"Error validating IP Address order",
 			"Could not validate IP Address order for "+createdUID+": "+err.Error(),
@@ -399,8 +405,7 @@ func (r *ipAddressResource) Create(ctx context.Context, req resource.CreateReque
 	}
 
 	addr, err := r.waitForIPAddressAllocated(ctx, createdUID)
-	if err != nil {
-		resp.Diagnostics.AddError("Error waiting for IP Address provisioning", err.Error())
+	if !saveCreatedUID(ctx, resp, "IP Address", plan.ProductName.ValueString(), createdUID, err) {
 		return
 	}
 
@@ -512,6 +517,19 @@ func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateReque
 	if !plan.ServiceLevelReference.IsNull() && !plan.ServiceLevelReference.IsUnknown() {
 		updateReq.ServiceLevelReference = megaport.PtrTo(plan.ServiceLevelReference.ValueString())
 	}
+	// purpose, remark and projected_utilization_months are RequiresReplace, so
+	// the plan always carries the block's current values. Send them: a DESIGN
+	// block (one awaiting partner approval) clears any of these that are omitted,
+	// and an ordered block accepts them unchanged.
+	if !plan.Purpose.IsNull() && !plan.Purpose.IsUnknown() {
+		updateReq.Purpose = plan.Purpose.ValueString()
+	}
+	if !plan.Remark.IsNull() && !plan.Remark.IsUnknown() {
+		updateReq.Remark = plan.Remark.ValueString()
+	}
+	if !plan.ProjectedUtilizationMonths.IsNull() && !plan.ProjectedUtilizationMonths.IsUnknown() {
+		updateReq.ProjectedUtilizationMonths = int(plan.ProjectedUtilizationMonths.ValueInt64())
+	}
 	// Only re-term when the term actually changed. contract_term_months is
 	// computed, so the plan always carries a value; sending the current term
 	// back on an unrelated update (such as a rename) would restart the contract.
@@ -520,8 +538,9 @@ func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateReque
 		updateReq.Term = megaport.PtrTo(int(plan.ContractTermMonths.ValueInt64()))
 	}
 
-	// Resource tags — null means the user removed all tags, so send an empty
-	// slice to clear them (omitting the field would leave stale tags).
+	// Resource tags — the API replaces the block's tags with what's sent, and
+	// both an omitted and an empty list clear them. Send the plan's tags, or an
+	// empty slice when the user removed them all.
 	if plan.ResourceTags.IsNull() {
 		updateReq.ResourceTags = []megaport.ResourceTag{}
 	} else {

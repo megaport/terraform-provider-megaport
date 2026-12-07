@@ -28,20 +28,23 @@ func getIPAddressTestMetroID(t *testing.T) int {
 	return id
 }
 
-func ipAddressConfig(name string, metroID, maskLength int, tags string) string {
+func ipAddressConfig(name string, metroID, maskLength int, serviceLevelRef, tags string) string {
+	slr := ""
+	if serviceLevelRef != "" {
+		slr = fmt.Sprintf("    service_level_reference = %q\n", serviceLevelRef)
+	}
 	return providerConfig + fmt.Sprintf(`
 resource "megaport_ip_address" "test" {
-    product_name         = "%s"
-    metro_id             = %d
-    ip_family            = "IPV4"
-    mask_length          = %d
-    contract_term_months = 12
-
+    product_name = "%s"
+    metro_id     = %d
+    ip_family    = "IPV4"
+    mask_length  = %d
+%s
     resource_tags = {
 %s
     }
 }
-`, name, metroID, maskLength, tags)
+`, name, metroID, maskLength, slr, tags)
 }
 
 // TestAccMegaportIPAddress_Basic covers the create, import and in-place update
@@ -58,11 +61,12 @@ func TestAccMegaportIPAddress_Basic(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: ipAddressConfig(name, metroID, 29, `        "key1" = "value1"`),
+				Config: ipAddressConfig(name, metroID, 29, "cost-centre-1", `        "key1" = "value1"`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(resourceName, "product_name", name),
 					resource.TestCheckResourceAttr(resourceName, "ip_family", "IPV4"),
 					resource.TestCheckResourceAttr(resourceName, "mask_length", "29"),
+					resource.TestCheckResourceAttr(resourceName, "service_level_reference", "cost-centre-1"),
 					resource.TestCheckResourceAttr(resourceName, "resource_tags.key1", "value1"),
 					resource.TestCheckResourceAttrSet(resourceName, "product_uid"),
 					resource.TestCheckResourceAttrSet(resourceName, "ip_network"),
@@ -84,9 +88,10 @@ func TestAccMegaportIPAddress_Basic(t *testing.T) {
 				},
 			},
 			{
-				Config: ipAddressConfig(nameUpdated, metroID, 29, "        \"key1\" = \"value1-updated\"\n        \"key2\" = \"value2\""),
+				Config: ipAddressConfig(nameUpdated, metroID, 29, "cost-centre-2", "        \"key1\" = \"value1-updated\"\n        \"key2\" = \"value2\""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(resourceName, "product_name", nameUpdated),
+					resource.TestCheckResourceAttr(resourceName, "service_level_reference", "cost-centre-2"),
 					resource.TestCheckResourceAttr(resourceName, "resource_tags.key1", "value1-updated"),
 					resource.TestCheckResourceAttr(resourceName, "resource_tags.key2", "value2"),
 				),
@@ -107,7 +112,7 @@ func TestAccMegaportIPAddress_InvalidMaskLength(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				// /20 is not a valid IPV4 mask (24-30); the plan fails before any API call.
-				Config:      ipAddressConfig(name, 1, 20, `        "key1" = "value1"`),
+				Config:      ipAddressConfig(name, 1, 20, "", `        "key1" = "value1"`),
 				ExpectError: regexp.MustCompile("Invalid mask length for IP family"),
 			},
 		},
@@ -127,11 +132,11 @@ func TestAccMegaportIPAddress_ForceNew(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: ipAddressConfig(name, metroID, 29, `        "key1" = "value1"`),
+				Config: ipAddressConfig(name, metroID, 29, "", `        "key1" = "value1"`),
 				Check:  resource.TestCheckResourceAttr(resourceName, "mask_length", "29"),
 			},
 			{
-				Config: ipAddressConfig(name, metroID, 30, `        "key1" = "value1"`),
+				Config: ipAddressConfig(name, metroID, 30, "", `        "key1" = "value1"`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionReplace),
