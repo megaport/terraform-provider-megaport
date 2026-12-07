@@ -163,6 +163,10 @@ resource "megaport_port" "port" {
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
 			},
+			// Back on X-Call-Context, so the destroy's cancel skips approval too.
+			{
+				Config: managedAccountProviderConfig(managedAccountUID) + port(12),
+			},
 		},
 	})
 }
