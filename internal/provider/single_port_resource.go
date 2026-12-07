@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -655,14 +654,13 @@ func portPendingApprovalWarning(ports string) string {
 // A direct account cannot list approvals, and a failed list counts as none.
 func termChangePending(ctx context.Context, approvals megaport.OrderApprovalService, serviceID int) bool {
 	status := megaport.OrderApprovalStatusPending
-	resp, err := approvals.ListOrderApprovals(ctx, &megaport.ListOrderApprovalsRequest{Status: &status, ServiceIDs: []int{serviceID}})
+	approvalType := megaport.OrderApprovalTypeTermChange
+	resp, err := approvals.ListOrderApprovals(ctx, &megaport.ListOrderApprovalsRequest{Status: &status, Type: &approvalType, ServiceIDs: []int{serviceID}})
 	if err != nil {
 		tflog.Debug(ctx, "Order approvals list failed", map[string]any{"service_id": serviceID, "error": err.Error()})
 		return false
 	}
-	return slices.ContainsFunc(resp.OrderApprovals, func(a *megaport.OrderApproval) bool {
-		return a.Type == megaport.OrderApprovalTypeTermChange
-	})
+	return len(resp.OrderApprovals) > 0
 }
 
 // Delete deletes the resource and removes the Terraform state on success.

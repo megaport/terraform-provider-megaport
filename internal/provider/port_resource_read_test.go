@@ -69,11 +69,6 @@ var portReadCases = []struct {
 		wantList: true,
 	},
 	{
-		name:      "a pending approval of another type brings the old values back",
-		approvals: pendingApproval(megaport.OrderApprovalTypeSpeedChange),
-		wantList:  true,
-	},
-	{
 		name:      "an import takes the API values",
 		imported:  true,
 		approvals: pendingApproval(megaport.OrderApprovalTypeTermChange),
@@ -208,8 +203,8 @@ func assertApprovalList(t *testing.T, requests []megaport.ListOrderApprovalsRequ
 		t.Fatalf("listed approvals %d times, want 1", len(requests))
 	}
 	req := requests[0]
-	if req.Status == nil || *req.Status != megaport.OrderApprovalStatusPending || !slices.Equal(req.ServiceIDs, []int{101}) {
-		t.Errorf("listed approvals with status %v and service IDs %v, want PENDING and [101]", req.Status, req.ServiceIDs)
+	if req.Status == nil || *req.Status != megaport.OrderApprovalStatusPending || req.Type == nil || *req.Type != megaport.OrderApprovalTypeTermChange || !slices.Equal(req.ServiceIDs, []int{101}) {
+		t.Errorf("listed approvals with status %v, type %v, and service IDs %v, want PENDING, TERM_CHANGE, and [101]", req.Status, req.Type, req.ServiceIDs)
 	}
 }
 
