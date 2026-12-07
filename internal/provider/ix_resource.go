@@ -2,15 +2,21 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	megaport "github.com/megaport/megaportgo"
 )
@@ -20,6 +26,7 @@ var (
 	_ resource.Resource                = &ixResource{}
 	_ resource.ResourceWithConfigure   = &ixResource{}
 	_ resource.ResourceWithImportState = &ixResource{}
+	_ resource.ResourceWithModifyPlan  = &ixResource{}
 
 	interfaceAttrTypes = map[string]attr.Type{
 		"demarcation":   types.StringType,
@@ -157,9 +164,13 @@ func (orm *ixResourceModel) fromAPI(ctx context.Context, ix *megaport.IX) {
 	orm.ProductName = types.StringValue(ix.ProductName)
 	orm.NetworkServiceType = types.StringValue(ix.NetworkServiceType)
 	orm.ASN = types.Int64Value(int64(ix.ASN))
+	orm.MACAddress = readBack(orm.MACAddress, ix.MACAddress, strings.EqualFold)
 	orm.RateLimit = types.Int64Value(int64(ix.RateLimit))
 	orm.VLAN = types.Int64Value(int64(ix.VLAN))
+	orm.Shutdown = types.BoolValue(ix.Shutdown)
+	orm.CostCentre = types.StringValue(ix.CostCentre)
 	orm.PublicGraph = types.BoolValue(ix.PublicGraph)
+	orm.ReverseDNS = readBack(orm.ReverseDNS, ix.ReverseDNS, sameReverseDNS)
 	orm.ProvisioningStatus = types.StringValue(ix.ProvisioningStatus)
 	orm.Term = types.Int64Value(int64(ix.Term))
 	orm.LocationID = types.Int64Value(int64(ix.LocationID))
@@ -282,6 +293,38 @@ func (orm *ixResourceModel) fromAPI(ctx context.Context, ix *megaport.IX) {
 	}
 }
 
+// readBack keeps the current value when the API returns the same value in
+// another form. The API lowercases the MAC and adds a trailing dot to reverse DNS.
+func readBack(current types.String, api string, same func(a, b string) bool) types.String {
+	if !current.IsNull() && !current.IsUnknown() && same(current.ValueString(), api) {
+		return current
+	}
+	return types.StringValue(api)
+}
+
+func sameReverseDNS(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
+}
+
+// addSettingChanges adds cost_centre, public_graph, and reverse_dns to req
+// where the plan sets a value that current does not have.
+func (orm *ixResourceModel) addSettingChanges(req *megaport.UpdateIXRequest, current *ixResourceModel) bool {
+	changed := false
+	if !orm.CostCentre.IsUnknown() && !orm.CostCentre.Equal(current.CostCentre) {
+		req.CostCentre = megaport.PtrTo(orm.CostCentre.ValueString())
+		changed = true
+	}
+	if !orm.PublicGraph.IsUnknown() && !orm.PublicGraph.Equal(current.PublicGraph) {
+		req.PublicGraph = megaport.PtrTo(orm.PublicGraph.ValueBool())
+		changed = true
+	}
+	if !orm.ReverseDNS.IsUnknown() && !sameReverseDNS(orm.ReverseDNS.ValueString(), current.ReverseDNS.ValueString()) {
+		req.ReverseDns = megaport.PtrTo(orm.ReverseDNS.ValueString())
+		changed = true
+	}
+	return changed
+}
+
 // NewIXResource is a helper function to simplify the provider implementation.
 func NewIXResource() resource.Resource {
 	return &ixResource{}
@@ -316,6 +359,9 @@ func (r *ixResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"product_id": schema.Int64Attribute{
 				Description: "Numeric ID of the IX product.",
 				Computed:    true,
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"product_name": schema.StringAttribute{
 				Description: "Name of the IX.",
@@ -329,6 +375,9 @@ func (r *ixResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 				Description: "The ASN (Autonomous System Number) for the IX connection.",
 				Optional:    true,
 				Computed:    true,
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"mac_address": schema.StringAttribute{
 				Description: "The MAC address for the IX interface.",
@@ -345,6 +394,10 @@ func (r *ixResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"shutdown": schema.BoolAttribute{
 				Description: "Whether the IX connection is shut down. Default is false.",
 				Optional:    true,
+				Computed:    true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseNonNullStateForUnknown(),
+				},
 			},
 			"promo_code": schema.StringAttribute{
 				Description: "Promo code to apply to the IX.",
@@ -353,15 +406,32 @@ func (r *ixResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"cost_centre": schema.StringAttribute{
 				Description: "Cost centre for invoicing purposes.",
 				Optional:    true,
+				Computed:    true,
+				Validators: []validator.String{
+					stringvalidator.LengthAtMost(255),
+				},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseNonNullStateForUnknown(),
+				},
 			},
 			"public_graph": schema.BoolAttribute{
 				Description: "Whether the IX usage statistics are publicly viewable.",
 				Optional:    true,
 				Computed:    true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"reverse_dns": schema.StringAttribute{
-				Description: "Custom hostname for your IP address.",
+				Description: "Custom hostname for your IP address. Leave it unset on create to use the Megaport default, which follows the ASN.",
 				Optional:    true,
+				Computed:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseNonNullStateForUnknown(),
+				},
+				Validators: []validator.String{
+					stringvalidator.LengthAtLeast(1),
+				},
 			},
 			"provisioning_status": schema.StringAttribute{
 				Description: "The provisioning status of the IX. This field represents the current state (e.g., CONFIGURED, LIVE, DECOMMISSIONED) and may transition through multiple states during the IX lifecycle. During import, this field will populate from the API and may show as changing from unknown to its actual value on first apply - this is expected behavior.",
@@ -370,14 +440,23 @@ func (r *ixResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"create_date": schema.StringAttribute{
 				Description: "The date the IX was created. This timestamp is set by the Megaport API at creation time. During import, this field may show as changing from unknown to its actual value - this is expected behavior.",
 				Computed:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"term": schema.Int64Attribute{
 				Description: "The term of the IX in months.",
 				Computed:    true,
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"location_id": schema.Int64Attribute{
 				Description: "The ID of the location where the IX is provisioned.",
 				Computed:    true,
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"attribute_tags": schema.MapAttribute{
 				Description: "Attribute tags associated with the IX.",
@@ -399,6 +478,9 @@ func (r *ixResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"usage_algorithm": schema.StringAttribute{
 				Description: "Usage algorithm for the IX.",
 				Computed:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"resources": schema.SingleNestedAttribute{
 				Description: "Resources associated with the IX.",
@@ -586,6 +668,8 @@ func (r *ixResource) Create(ctx context.Context, req resource.CreateRequest, res
 	}
 
 	createdID := ixResp.TechnicalServiceUID
+	// Save the product UID now, so Read does not need to look it up after a failed create.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("requested_product_uid"), plan.RequestedProductUID)...)
 	if !saveCreatedUID(ctx, resp, "IX", plan.ProductName.ValueString(), createdID, err) {
 		return
 	}
@@ -598,6 +682,31 @@ func (r *ixResource) Create(ctx context.Context, req resource.CreateRequest, res
 			"Could not read IX after creation, unexpected error: "+err.Error(),
 		)
 		return
+	}
+
+	// The SDK buy request cannot carry these settings, so set them with an update.
+	var created ixResourceModel
+	created.fromAPI(ctx, ix)
+	settingsReq := &megaport.UpdateIXRequest{
+		WaitForUpdate: true,
+		WaitForTime:   waitForTime,
+	}
+	if plan.addSettingChanges(settingsReq, &created) {
+		if _, err := r.client.IXService.UpdateIX(ctx, createdID, settingsReq); err != nil {
+			resp.Diagnostics.AddError(
+				"IX ordered but settings not applied",
+				fmt.Sprintf("IX %s (%s) was ordered successfully but cost_centre, public_graph, or reverse_dns could not be set: %s. Its UID has been saved to state.", plan.ProductName.ValueString(), createdID, err),
+			)
+			return
+		}
+		ix, err = r.client.IXService.GetIX(ctx, createdID)
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error reading IX",
+				"Could not read IX after creation, unexpected error: "+err.Error(),
+			)
+			return
+		}
 	}
 
 	// Update the plan with the IX info
@@ -644,12 +753,84 @@ func (r *ixResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	// Update the state with the IX info
 	state.fromAPI(ctx, ix)
 
+	// The IX read has no requested_product_uid, and an import leaves it null.
+	if state.RequestedProductUID.IsNull() {
+		if state.ProductUID.ValueString() == "" {
+			resp.Diagnostics.AddError("Error Reading IX", "The API returned no product_uid for the IX, so Read cannot look up its product.")
+			return
+		}
+		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error Reading IX",
+				fmt.Sprintf("Could not find the product of IX %s: %s", state.ProductUID.ValueString(), err),
+			)
+			return
+		}
+		state.RequestedProductUID = types.StringValue(productUID)
+	}
+
 	// Set refreshed state
 	diags = resp.State.Set(ctx, &state)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+}
+
+// findRequestedProductUID returns the UID of the product that lists the IX in associatedIxs.
+func (r *ixResource) findRequestedProductUID(ctx context.Context, ixUID string) (string, error) {
+	products, err := r.client.ProductService.ListProducts(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, product := range products {
+		for _, ix := range product.GetAssociatedIXs() {
+			if ix.ProductUID == ixUID {
+				return product.GetUID(), nil
+			}
+		}
+	}
+	return "", errors.New("no product lists the IX")
+}
+
+// ModifyPlan rejects a requested_product_uid that differs from state, because an IX cannot move to another
+// product. It also handles an ASN change when state holds a default reverse_dns: it marks an unset
+// reverse_dns unknown, or rejects a Megaport reverse_dns in the configuration.
+func (r *ixResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan, state ixResourceModel
+	var configReverseDNS types.String
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("reverse_dns"), &configReverseDNS)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !state.RequestedProductUID.IsNull() && !plan.RequestedProductUID.IsUnknown() && !plan.RequestedProductUID.Equal(state.RequestedProductUID) {
+		resp.Diagnostics.AddAttributeError(path.Root("requested_product_uid"), "Cannot change requested_product_uid",
+			fmt.Sprintf("State records IX %s on product %s, but the configuration names product %s. An IX cannot move to another product.",
+				state.ProductUID.ValueString(), state.RequestedProductUID.ValueString(), plan.RequestedProductUID.ValueString()))
+		return
+	}
+
+	// The API rebuilds a Megaport default reverse DNS when the ASN changes, and refuses any other megaport.com name.
+	if !plan.ASN.Equal(state.ASN) && isMegaportReverseDNS(state.ReverseDNS.ValueString()) {
+		if configReverseDNS.IsNull() {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("reverse_dns"), types.StringUnknown())...)
+		} else if !plan.ASN.IsUnknown() && isMegaportReverseDNS(configReverseDNS.ValueString()) {
+			resp.Diagnostics.AddAttributeError(path.Root("reverse_dns"), "Cannot set a Megaport reverse_dns when the ASN changes",
+				"The API rebuilds the default reverse_dns when the ASN changes. Remove reverse_dns from the configuration to use the new default.")
+		}
+	}
+}
+
+func isMegaportReverseDNS(name string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSuffix(name, ".")), ".megaport.com")
 }
 
 // Update the resource.
@@ -661,6 +842,27 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Apply with -refresh=false skips Read, so state from the previous release can still hold a null requested_product_uid.
+	if state.RequestedProductUID.IsNull() {
+		if state.ProductUID.ValueString() == "" {
+			resp.Diagnostics.AddError("Error updating IX", "State has no product_uid for the IX, so Update cannot look up its product.")
+			return
+		}
+		productUID, err := r.findRequestedProductUID(ctx, state.ProductUID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error updating IX",
+				fmt.Sprintf("Could not find the product of IX %s: %s", state.ProductUID.ValueString(), err))
+			return
+		}
+		if productUID != plan.RequestedProductUID.ValueString() {
+			resp.Diagnostics.AddAttributeError(path.Root("requested_product_uid"), "Cannot change requested_product_uid",
+				fmt.Sprintf("IX %s is on product %s, but the configuration names product %s. An IX cannot move to another product.",
+					state.ProductUID.ValueString(), productUID, plan.RequestedProductUID.ValueString()))
+			return
+		}
+		state.RequestedProductUID = types.StringValue(productUID)
 	}
 
 	// Create update request with only fields that have changed
@@ -681,7 +883,7 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		vlan := int(plan.VLAN.ValueInt64())
 		updateReq.VLAN = &vlan
 	}
-	if !plan.MACAddress.Equal(state.MACAddress) {
+	if !strings.EqualFold(plan.MACAddress.ValueString(), state.MACAddress.ValueString()) {
 		macAddress := plan.MACAddress.ValueString()
 		updateReq.MACAddress = &macAddress
 	}
@@ -689,13 +891,16 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		asn := int(plan.ASN.ValueInt64())
 		updateReq.ASN = &asn
 	}
-	if !plan.Shutdown.Equal(state.Shutdown) {
+	if !plan.Shutdown.IsUnknown() && !plan.Shutdown.Equal(state.Shutdown) {
 		shutdown := plan.Shutdown.ValueBool()
 		updateReq.Shutdown = &shutdown
 	}
 
+	settingsChanged := plan.addSettingChanges(updateReq, &state)
+
 	// Apply the update if any fields changed
-	if updateReq.Name != nil ||
+	if settingsChanged ||
+		updateReq.Name != nil ||
 		updateReq.RateLimit != nil ||
 		updateReq.VLAN != nil ||
 		updateReq.MACAddress != nil ||
@@ -721,7 +926,10 @@ func (r *ixResource) Update(ctx context.Context, req resource.UpdateRequest, res
 		return
 	}
 
-	// Update the state with the IX info
+	// Update the state with the IX info. The read-back keeps the planned form
+	// of the MAC and reverse DNS.
+	state.MACAddress = plan.MACAddress
+	state.ReverseDNS = plan.ReverseDNS
 	state.fromAPI(ctx, updatedIX)
 	state.PromoCode = plan.PromoCode
 

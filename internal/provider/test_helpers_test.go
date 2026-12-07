@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	mrand "math/rand"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -316,30 +317,11 @@ func findMVETestLocationBlueZone(t *testing.T) (id int, name string) {
 	})
 }
 
-// findMVEVersaTestLocation returns a staging location with Versa MVE capacity.
-func findMVEVersaTestLocation(t *testing.T) (id int, name string) {
-	return findMVETestLocationWithOpts(t, mveProbeOpts{
-		vendorConfig: &megaport.VersaConfig{
-			Vendor:            "versa",
-			ImageID:           20,
-			ProductSize:       "SMALL",
-			MVELabel:          "MVE 2/8",
-			DirectorAddress:   "director1.versa.com",
-			ControllerAddress: "controller1.versa.com",
-			LocalAuth:         "SDWAN-Branch@Versa.com",
-			RemoteAuth:        "Controller-1-staging@Versa.com",
-			SerialNumber:      "Megaport-Hub1",
-		},
-		diversityZone: "red",
-		vnicCount:     2,
-	})
-}
-
 // mveAdminPasswordSafeAlphabet is the character set used to build random admin
-// passwords and password hashes for acceptance tests. It is the intersection of
-// what the Megaport API accepts for the Cisco FTDv `adminPassword` field
-// (anything except `"`, CR, LF) and the sha256crypt salt/encrypted alphabet
-// `[a-zA-Z0-9./]` enforced by megalith's HashAdminPasswordValidator.
+// passwords and password hashes for acceptance tests. It is the sha256crypt
+// salt/encrypted alphabet `[a-zA-Z0-9./]` enforced by megalith's
+// HashAdminPasswordValidator, and every character in it is valid in a Cisco FTDv
+// `adminPassword`.
 const mveAdminPasswordSafeAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./"
 
 // randomFromAlphabet returns a string of length n drawn uniformly from alphabet
@@ -358,12 +340,13 @@ func randomFromAlphabet(t *testing.T, n int, alphabet string) string {
 }
 
 // mveTestCiscoAdminPassword returns a freshly-generated plaintext admin password
-// suitable for Cisco FTDv acceptance tests. The API requires 9–100 characters
-// and disallows `"`, CR, LF. We generate 24 characters from a safe alphabet so
-// every test run uses unique credentials on the (temporary) provisioned MVE.
+// suitable for Cisco FTDv acceptance tests. The API requires 9 to 99 printable
+// ASCII characters with no spaces, including a lowercase letter, an uppercase
+// letter, a digit, and a symbol. The random part makes each run's credentials
+// unique, and the fixed tail supplies all four character classes.
 func mveTestCiscoAdminPassword(t *testing.T) string {
 	t.Helper()
-	return randomFromAlphabet(t, 24, mveAdminPasswordSafeAlphabet)
+	return randomFromAlphabet(t, 20, mveAdminPasswordSafeAlphabet) + "aA1."
 }
 
 // mveTestPaloAltoAdminPasswordHash returns a freshly-generated sha256crypt-format
@@ -504,6 +487,52 @@ func findMVEPaloAltoTestLocation(t *testing.T) (locationID int, imageID int, loc
 	return locID, paloAltoImageID, locName
 }
 
+// findMVEFortinetTestLocation returns a staging location with confirmed capacity
+// for a Fortinet FortiGate MVE. It takes the first released FortiGate image, the
+// same one the acceptance CI preflight checks.
+func findMVEFortinetTestLocation(t *testing.T) (locationID int, imageID int, locationName string) {
+	t.Helper()
+	sshPublicKey := mveTestSSHPublicKey(t)
+
+	ctx := context.Background()
+	client, err := getTestClient()
+	if err != nil {
+		t.Skipf("skipping: could not get test client: %v", err)
+		return 0, 0, ""
+	}
+
+	images, err := client.MVEService.ListMVEImages(ctx)
+	if err != nil {
+		t.Skipf("skipping: could not list MVE images: %v", err)
+		return 0, 0, ""
+	}
+
+	var fortinetImageID int
+	for _, img := range images {
+		if strings.EqualFold(img.Vendor, "Fortinet") && strings.Contains(strings.ToLower(img.Product), "fortigate") && img.ReleaseImage {
+			fortinetImageID = img.ID
+			break
+		}
+	}
+	if fortinetImageID == 0 {
+		t.Skip("skipping: no released Fortinet FortiGate MVE image found in staging")
+		return 0, 0, ""
+	}
+
+	locID, locName := findMVETestLocationWithOpts(t, mveProbeOpts{
+		vendorConfig: &megaport.FortinetConfig{
+			Vendor:       "fortinet",
+			ImageID:      fortinetImageID,
+			ProductSize:  "MEDIUM",
+			MVELabel:     "MVE 4/16",
+			SSHPublicKey: sshPublicKey,
+		},
+		diversityZone: "red",
+		vnicCount:     4,
+	})
+	return locID, fortinetImageID, locName
+}
+
 // findMVETestLocationWithOpts returns a staging location ID with confirmed MVE
 // capacity for the given probe options. Each call returns a unique location.
 func findMVETestLocationWithOpts(t *testing.T, opts mveProbeOpts) (id int, name string) {
@@ -525,6 +554,9 @@ func findMVETestLocationWithOpts(t *testing.T, opts mveProbeOpts) (id int, name 
 		byID[loc.ID] = loc
 	}
 
+	// Validate reports a missing image as no capacity, so keep the last
+	// error for the skip message.
+	var lastErr error
 	probe := func(loc *megaport.LocationV3) bool {
 		if !strings.EqualFold(loc.Status, "active") || !loc.HasMVESupport() {
 			return false
@@ -544,6 +576,9 @@ func findMVETestLocationWithOpts(t *testing.T, opts mveProbeOpts) (id int, name 
 			VendorConfig:  opts.vendorConfig,
 			Vnics:         vnics,
 		})
+		if err != nil {
+			lastErr = err
+		}
 		return err == nil
 	}
 
@@ -581,6 +616,9 @@ func findMVETestLocationWithOpts(t *testing.T, opts mveProbeOpts) (id int, name 
 		}
 	}
 
+	if lastErr != nil {
+		t.Skipf("skipping: no location with available MVE capacity found in staging, last validate error: %v", lastErr)
+	}
 	t.Skip("skipping: no location with available MVE capacity found in staging")
 	return 0, ""
 }
@@ -859,10 +897,9 @@ func findAnyActiveLocationID(t *testing.T) int {
 	return 0
 }
 
-//nolint:unparam // count is 1 today but callers may vary it
 func findVXCPortTestLocations(t *testing.T, count int) []int {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	client, err := getTestClient()
 	if err != nil {
 		t.Skipf("skipping: could not get test client: %v", err)
@@ -1554,7 +1591,8 @@ func TestListPortCapacity(t *testing.T) {
 var cleanupDelete = flag.Bool("cleanup-delete", false, "delete orphaned test resources in TestCleanupOrphanedResources")
 
 // TestCleanupOrphanedResources lists (and optionally deletes) staging resources
-// whose name starts with "tf-acc-test-". VXCs are deleted first (before their
+// whose name starts with "tf-acc-test-". DCIs are canceled first, because a DCI
+// cancels its own Ports and VXC. VXCs are deleted next (before their
 // endpoints). Never fails — always skips at the end.
 //
 //	# List only:
@@ -1578,19 +1616,77 @@ func TestCleanupOrphanedResources(t *testing.T) {
 		return !strings.EqualFold(status, "DECOMMISSIONED")
 	}
 
-	// VXCs first — must be deleted before their A/B-end resources
+	// DCIs first — a DCI is canceled as a whole, which decommissions both its Ports and its VXC.
+	// megaportgo has no list call for Solutions, so this reads GET /v1/solutions directly.
+	// The API returns only active Solutions by default.
+	var dciLive int
+	// dciMembers holds the Ports and VXCs of the DCIs found here. The sections below skip them:
+	// deleting a member on its own would leave a DCI that is partly canceled.
+	dciMembers := map[string]bool{}
+	var solutions struct {
+		Data []struct {
+			UID               string   `json:"uid"`
+			Type              string   `json:"type"`
+			Name              string   `json:"name"`
+			Locked            bool     `json:"locked"`
+			MemberServiceUIDs []string `json:"memberServiceUids"`
+		} `json:"data"`
+	}
+	// dciListed is false when the DCI list could not be read. dciMembers may then miss members,
+	// so the sections below list VXCs and Ports but do not delete them.
+	dciListed := true
+	if listReq, reqErr := client.NewRequest(ctx, http.MethodGet, "/v1/solutions", nil); reqErr != nil {
+		dciListed = false
+		t.Logf("WARN: could not list DCIs: %v", reqErr)
+	} else if listResp, doErr := client.Do(ctx, listReq, nil); doErr != nil {
+		// A 404 means DCI ordering is off for the account, so it has no DCIs.
+		if !isDCIStatus(doErr, http.StatusNotFound) {
+			dciListed = false
+			t.Logf("WARN: could not list DCIs: %v", doErr)
+		}
+	} else {
+		if decErr := json.NewDecoder(listResp.Body).Decode(&solutions); decErr != nil {
+			dciListed = false
+			t.Logf("WARN: could not decode the DCI list: %v", decErr)
+		}
+		_ = listResp.Body.Close()
+	}
+	deleteDCIKinds := *cleanupDelete && dciListed
+	if *cleanupDelete && !dciListed {
+		t.Logf("WARN: VXCs and Ports will not be deleted, because one may belong to a live DCI")
+	}
+	for _, dci := range solutions.Data {
+		if dci.Type != megaport.SolutionTypeDCI || !strings.HasPrefix(dci.Name, prefix) {
+			continue
+		}
+		dciLive++
+		for _, memberUID := range dci.MemberServiceUIDs {
+			dciMembers[memberUID] = true
+		}
+		t.Logf("DCI  %s (%s) locked=%t", dci.Name, dci.UID, dci.Locked)
+		if *cleanupDelete {
+			// The API refuses to cancel a locked DCI, and answers 409 when a member cannot be decommissioned yet.
+			if delErr := client.SolutionService.CancelSolution(ctx, &megaport.CancelSolutionRequest{SolutionUID: dci.UID}); delErr != nil {
+				t.Logf("  cancel failed: %v", delErr)
+			} else {
+				t.Logf("  canceled")
+			}
+		}
+	}
+
+	// VXCs next — must be deleted before their A/B-end resources
 	var vxcLive int
 	vxcs, err := client.VXCService.ListVXCs(ctx, &megaport.ListVXCsRequest{})
 	if err != nil {
 		t.Logf("WARN: could not list VXCs: %v", err)
 	}
 	for _, vxc := range vxcs {
-		if !strings.HasPrefix(vxc.Name, prefix) || !isLive(vxc.ProvisioningStatus) {
+		if !strings.HasPrefix(vxc.Name, prefix) || !isLive(vxc.ProvisioningStatus) || dciMembers[vxc.UID] {
 			continue
 		}
 		vxcLive++
 		t.Logf("VXC  %s (%s) status=%s", vxc.Name, vxc.UID, vxc.ProvisioningStatus)
-		if *cleanupDelete {
+		if deleteDCIKinds {
 			if delErr := client.VXCService.DeleteVXC(ctx, vxc.UID, &megaport.DeleteVXCRequest{DeleteNow: true}); delErr != nil {
 				t.Logf("  delete failed: %v", delErr)
 			} else {
@@ -1648,12 +1744,12 @@ func TestCleanupOrphanedResources(t *testing.T) {
 		t.Logf("WARN: could not list ports: %v", err)
 	}
 	for _, port := range ports {
-		if !strings.HasPrefix(port.Name, prefix) || !isLive(port.ProvisioningStatus) {
+		if !strings.HasPrefix(port.Name, prefix) || !isLive(port.ProvisioningStatus) || dciMembers[port.UID] {
 			continue
 		}
 		portLive++
 		t.Logf("Port %s (%s) status=%s", port.Name, port.UID, port.ProvisioningStatus)
-		if *cleanupDelete {
+		if deleteDCIKinds {
 			if _, delErr := client.PortService.DeletePort(ctx, &megaport.DeletePortRequest{PortID: port.UID, DeleteNow: true}); delErr != nil {
 				t.Logf("  delete failed: %v", delErr)
 			} else {
@@ -1662,7 +1758,7 @@ func TestCleanupOrphanedResources(t *testing.T) {
 		}
 	}
 
-	t.Logf("orphaned test resources (live): %d VXC, %d MVE, %d MCR, %d Port", vxcLive, mveLive, mcrLive, portLive)
+	t.Logf("orphaned test resources (live): %d DCI, %d VXC, %d MVE, %d MCR, %d Port", dciLive, vxcLive, mveLive, mcrLive, portLive)
 	t.Skip("cleanup scan complete")
 }
 

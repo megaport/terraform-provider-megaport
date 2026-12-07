@@ -1,5 +1,9 @@
 {
   "suites": {
+    "dci": [
+      "TestAccMegaportDCI_Basic",
+      "TestAccMegaportDCI_CostCentreRemoval"
+    ],
     "ports": [
       "TestAccMegaportLAGPort_Basic",
       "TestAccMegaportLAGPort_ContractTermUpdate",
@@ -7,6 +11,7 @@
       "TestAccMegaportLAGPort_GrowLagCount",
       "TestAccMegaportLAGPort_PromoCode",
       "TestAccMegaportLAGPort_UpdateReachesEveryMember",
+      "TestAccMegaportProductAvailabilityDataSource_Basic",
       "TestAccMegaportProvider_ManagedAccountUID",
       "TestAccMegaportServiceKey_MultiUse",
       "TestAccMegaportServiceKey_SingleUseWithVLAN",
@@ -78,6 +83,7 @@
       "TestAccMegaportVXC_NATGatewayPrefixListBGP",
       "TestAccMegaportVXC_PartnerConfigBlockMismatch",
       "TestAccMegaportVXC_PromoCode",
+      "TestAccMegaportVXC_ShutdownUpdate",
       "TestAccMegaportVXC_TransitBEndVLANChangeRejected",
       "TestAccMegaportVXC_TransitInternetTagsUpdate"
     ],
@@ -92,16 +98,17 @@
       "TestAccMegaportMVEAruba_VnicDescriptionUpdate",
       "TestAccMegaportMVEAruba_VnicsRemoval",
       "TestAccMegaportMVECisco_Basic",
+      "TestAccMegaportMVEFortinet_Basic",
       "TestAccMegaportMVEImagesDataSource_AvailableSizes",
       "TestAccMegaportMVEImport_WithLifecycleIgnoreChanges",
       "TestAccMegaportMVEPaloAlto_Basic",
       "TestAccMegaportMVETransit_VXC",
-      "TestAccMegaportMVETransit_VXCAWS",
-      "TestAccMegaportMVEVersa_Basic"
+      "TestAccMegaportMVETransit_VXCAWS"
     ],
     "ix": [
       "TestAccMegaportIX_Basic",
-      "TestAccMegaportIX_PromoCode"
+      "TestAccMegaportIX_PromoCode",
+      "TestAccMegaportIX_Upgrade"
     ]
   },
   "excluded": {

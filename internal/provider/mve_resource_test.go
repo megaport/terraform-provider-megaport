@@ -158,6 +158,11 @@ func TestAccMegaportMVEAruba_Basic(t *testing.T) {
 					}
 					]
                   }`, locationID, MVEArubaImageID, mveNameNew, costCentreNew, mveName, mveKey),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("megaport_mve.mve", plancheck.ResourceActionUpdate),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("megaport_mve.mve", "product_name", mveNameNew),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "cost_centre", costCentreNew),
@@ -179,7 +184,7 @@ func TestAccMegaportMVEAruba_Basic(t *testing.T) {
 					resource.TestCheckResourceAttrSet("megaport_mve.mve", "company_name"),
 				),
 			},
-			// Make sure resource has not been destroyed by change of casing in Vendor Config
+			// ImportState testing after the casing-only update
 			{
 				ResourceName:                         "megaport_mve.mve",
 				ImportState:                          true,
@@ -477,14 +482,12 @@ func TestAccMegaportMVEAruba_ContractTermUpdate(t *testing.T) {
 
 // TestAccMegaportMVEAruba_VnicDescriptionUpdate exercises ESD-1201:
 // editing only vnics[*].description must update the MVE in place
-// (product_uid preserved), while changing the vNIC count still forces
-// replacement (product_uid changes).
+// (product_uid preserved), while changing the vNIC count still plans a
+// replacement.
 func TestAccMegaportMVEAruba_VnicDescriptionUpdate(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
-	// Probe with 3 vNICs — the final step replaces the MVE with three vNICs,
-	// so the location must validate for the maximum count the test exercises.
-	locationID, _ := findMVETestLocation(t, 3)
+	locationID, _ := findMVETestLocation(t, 2)
 	mveName := RandomTestName()
 	mveKey := RandomTestName()
 
@@ -529,7 +532,7 @@ func TestAccMegaportMVEAruba_VnicDescriptionUpdate(t *testing.T) {
 		{ description = "Management Plane" }
 	]`
 
-	var originalUID, postRenameUID string
+	var originalUID string
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -565,7 +568,7 @@ func TestAccMegaportMVEAruba_VnicDescriptionUpdate(t *testing.T) {
 						if originalUID == "" {
 							return fmt.Errorf("originalUID was not captured in step 1")
 						}
-						postRenameUID = rs.Primary.Attributes["product_uid"]
+						postRenameUID := rs.Primary.Attributes["product_uid"]
 						if postRenameUID != originalUID {
 							return fmt.Errorf("MVE was replaced (product_uid changed) when only vNIC descriptions changed; want in-place update. before=%s after=%s", originalUID, postRenameUID)
 						}
@@ -578,34 +581,27 @@ func TestAccMegaportMVEAruba_VnicDescriptionUpdate(t *testing.T) {
 				Config:   configWithVnics(twoVnicsRenamed),
 				PlanOnly: true,
 			},
-			// Add a vNIC — must force replacement (product_uid changes).
+			// Add a vNIC: the plan must replace the MVE. Plan-only, so the test
+			// never needs room for a second MVE at the location.
 			{
-				Config: configWithVnics(threeVnics),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("megaport_mve.mve", "vnics.#", "3"),
-					func(s *terraform.State) error {
-						rs, ok := s.RootModule().Resources["megaport_mve.mve"]
-						if !ok {
-							return fmt.Errorf("megaport_mve.mve not found in state")
-						}
-						if postRenameUID == "" {
-							return fmt.Errorf("postRenameUID was not captured in step 2")
-						}
-						if rs.Primary.Attributes["product_uid"] == postRenameUID {
-							return fmt.Errorf("MVE was updated in place when vNIC count changed; want replacement. product_uid unchanged=%s", postRenameUID)
-						}
-						return nil
+				Config:             configWithVnics(threeVnics),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("megaport_mve.mve", plancheck.ResourceActionReplace),
 					},
-				),
+				},
 			},
 		},
 	})
 }
 
-func TestAccMegaportMVEVersa_Basic(t *testing.T) {
+func TestAccMegaportMVEFortinet_Basic(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
-	locationID, _ := findMVEVersaTestLocation(t)
+	sshPublicKey := mveTestSSHPublicKey(t)
+	locationID, imageID, _ := findMVEFortinetTestLocation(t)
 	mveName := RandomTestName()
 	mveNameNew := RandomTestName()
 	costCentre := RandomTestName()
@@ -619,56 +615,45 @@ func TestAccMegaportMVEVersa_Basic(t *testing.T) {
 					id = %d
 				}
 
-				data "megaport_mve_images" "versa" {
-  					vendor_filter = "Versa"
-  					id_filter = 20
+				data "megaport_mve_images" "fortinet" {
+					vendor_filter = "Fortinet"
+					id_filter     = %d
 				}
 
 				resource "megaport_mve" "mve" {
-                    product_name  = "%s"
-                    location_id = data.megaport_location.test_location.id
-                    contract_term_months        = 1
-					cost_centre = "%s"
-					diversity_zone = "red"
+					product_name         = "%s"
+					location_id          = data.megaport_location.test_location.id
+					contract_term_months = 1
+					cost_centre          = "%s"
+					diversity_zone       = "red"
 
 					resource_tags = {
 						"key1" = "value1"
 						"key2" = "value2"
 					}
 
-                    vendor_config = {
-                        vendor = "versa"
-                        product_size = "SMALL"
-						mve_label = "MVE 2/8"
-                        image_id = data.megaport_mve_images.versa.mve_images.0.id
-						director_address = "director1.versa.com"
-						controller_address = "controller1.versa.com"
-						local_auth = "SDWAN-Branch@Versa.com"
-						remote_auth = "Controller-1-staging@Versa.com"
-						serial_number = "Megaport-Hub1"
-                    }
-
-					vnics = [{
-						description = "Data Plane"
-					},
-					{
-						description = "Control Plane"
-					},
-					{
-						description = "Management Plane"
-					},
-					{
-						description = "Extra Plane"
+					vendor_config = {
+						vendor         = "fortinet"
+						product_size   = "MEDIUM"
+						mve_label      = "MVE 4/16"
+						image_id       = data.megaport_mve_images.fortinet.mve_images.0.id
+						ssh_public_key = "%s"
 					}
+
+					vnics = [
+						{ description = "Data Plane" },
+						{ description = "Control Plane" },
+						{ description = "Management Plane" },
+						{ description = "Extra Plane" },
 					]
-                  }`, locationID, mveName, costCentre),
+				}`, locationID, imageID, mveName, costCentre, sshPublicKey),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("megaport_mve.mve", "product_name", mveName),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "cost_centre", costCentre),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "product_type", "MVE"),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "contract_term_months", "1"),
-					resource.TestCheckResourceAttr("megaport_mve.mve", "vendor", "VERSA"),
-					resource.TestCheckResourceAttr("megaport_mve.mve", "mve_size", "SMALL"),
+					resource.TestCheckResourceAttr("megaport_mve.mve", "vendor", "FORTINET"),
+					resource.TestCheckResourceAttr("megaport_mve.mve", "mve_size", "MEDIUM"),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "resource_tags.key1", "value1"),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "resource_tags.key2", "value2"),
 					resource.TestCheckResourceAttrSet("megaport_mve.mve", "product_uid"),
@@ -710,56 +695,45 @@ func TestAccMegaportMVEVersa_Basic(t *testing.T) {
 					id = %d
 				}
 
-				data "megaport_mve_images" "versa" {
-  					vendor_filter = "Versa"
-  					id_filter = 20
+				data "megaport_mve_images" "fortinet" {
+					vendor_filter = "Fortinet"
+					id_filter     = %d
 				}
 
 				resource "megaport_mve" "mve" {
-                    product_name  = "%s"
-                    location_id = data.megaport_location.test_location.id
-                    contract_term_months        = 1
-					cost_centre = "%s"
-					diversity_zone = "red"
+					product_name         = "%s"
+					location_id          = data.megaport_location.test_location.id
+					contract_term_months = 1
+					cost_centre          = "%s"
+					diversity_zone       = "red"
 
 					resource_tags = {
 						"key1updated" = "value1updated"
 						"key2updated" = "value2updated"
 					}
 
-                    vendor_config = {
-                        vendor = "versa"
-                        product_size = "SMALL"
-						mve_label = "MVE 2/8"
-                        image_id = data.megaport_mve_images.versa.mve_images.0.id
-						director_address = "director1.versa.com"
-						controller_address = "controller1.versa.com"
-						local_auth = "SDWAN-Branch@Versa.com"
-						remote_auth = "Controller-1-staging@Versa.com"
-						serial_number = "Megaport-Hub1"
-                    }
-
-					vnics = [{
-						description = "Data Plane"
-					},
-					{
-						description = "Control Plane"
-					},
-					{
-						description = "Management Plane"
-					},
-					{
-						description = "Extra Plane"
+					vendor_config = {
+						vendor         = "fortinet"
+						product_size   = "MEDIUM"
+						mve_label      = "MVE 4/16"
+						image_id       = data.megaport_mve_images.fortinet.mve_images.0.id
+						ssh_public_key = "%s"
 					}
+
+					vnics = [
+						{ description = "Data Plane" },
+						{ description = "Control Plane" },
+						{ description = "Management Plane" },
+						{ description = "Extra Plane" },
 					]
-                  }`, locationID, mveNameNew, costCentreNew),
+				}`, locationID, imageID, mveNameNew, costCentreNew, sshPublicKey),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("megaport_mve.mve", "product_name", mveNameNew),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "cost_centre", costCentreNew),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "product_type", "MVE"),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "contract_term_months", "1"),
-					resource.TestCheckResourceAttr("megaport_mve.mve", "vendor", "VERSA"),
-					resource.TestCheckResourceAttr("megaport_mve.mve", "mve_size", "SMALL"),
+					resource.TestCheckResourceAttr("megaport_mve.mve", "vendor", "FORTINET"),
+					resource.TestCheckResourceAttr("megaport_mve.mve", "mve_size", "MEDIUM"),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "resource_tags.key1updated", "value1updated"),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "resource_tags.key2updated", "value2updated"),
 					resource.TestCheckResourceAttrSet("megaport_mve.mve", "product_uid"),
@@ -774,7 +748,7 @@ func TestAccMegaportMVEVersa_Basic(t *testing.T) {
 					resource.TestCheckResourceAttr("megaport_mve.mve", "diversity_zone", "red"),
 				),
 			},
-			// Make sure resource has not been destroyed by change of casing in Vendor Config
+			// ImportState testing after the update
 			{
 				ResourceName:                         "megaport_mve.mve",
 				ImportState:                          true,
@@ -921,7 +895,7 @@ func TestAccMegaportMVEImport_WithLifecycleIgnoreChanges(t *testing.T) {
 
 // TestAccMegaportMVECisco_Basic exercises Cisco FTDv MVE provisioning end-to-end.
 // The test uses manage_locally=true so no FMC details are required.
-// Required fields per the Megaport API: adminPassword (≥9 chars) and manageLocally.
+// Required fields per the Megaport API: adminPassword (see mveTestCiscoAdminPassword) and manageLocally.
 // Cisco Firewall does not support the "MVE 2/8" size; "MVE 4/16" (MEDIUM) is used.
 // The Cisco Firewall requires at least 4 vNICs.
 func TestAccMegaportMVECisco_Basic(t *testing.T) {

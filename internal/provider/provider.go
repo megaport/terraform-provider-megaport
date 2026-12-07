@@ -376,6 +376,7 @@ func (p *megaportProvider) DataSources(_ context.Context) []func() datasource.Da
 		NewVXCsDataSource,
 		NewIXsDataSource,
 		NewNATGatewaySessionsDataSource,
+		NewProductAvailabilityDataSource,
 	}
 }
 
@@ -394,6 +395,7 @@ func (p *megaportProvider) Resources(_ context.Context) []func() resource.Resour
 		NewNATGatewayResource,
 		NewNATGatewayPacketFilterResource,
 		NewNATGatewayPrefixListResource,
+		NewDCIResource,
 	}
 }
 
