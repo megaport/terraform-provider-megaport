@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -95,17 +94,19 @@ resource "megaport_port" "port" {
 			if len(list.OrderApprovals) != 1 {
 				t.Fatalf("partner sees %d pending term change approvals for port %d, want 1", len(list.OrderApprovals), p.ID)
 			}
-			// megaportgo sends `comments`, but megalith reads `comment`.
-			u := partner.BaseURL.JoinPath("v3", "order_approvals", list.OrderApprovals[0].UID, action).String()
-			req, err := partner.NewRequest(ctx, http.MethodPost, u, map[string]string{"comment": comment})
-			if err != nil {
-				t.Fatal(err)
+			body := &megaport.OrderApprovalActionRequest{Comments: comment}
+			uid := list.OrderApprovals[0].UID
+			switch action {
+			case "approve":
+				err = partner.OrderApprovalService.ApproveOrderApproval(ctx, uid, body)
+			case "reject":
+				err = partner.OrderApprovalService.RejectOrderApproval(ctx, uid, body)
+			default:
+				t.Fatalf("unknown action %q", action)
 			}
-			resp, err := partner.Do(ctx, req, nil)
 			if err != nil {
 				t.Fatalf("partner %s: %v", action, err)
 			}
-			_ = resp.Body.Close()
 		}
 	}
 	apiTermIs := func(want int) resource.TestCheckFunc {

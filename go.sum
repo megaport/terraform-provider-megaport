@@ -158,6 +158,8 @@ github.com/mattn/go-runewidth v0.0.9 h1:Lm995f3rfxdpd6TSmuVCHVb/QhupuXlYr8sCI/Qd
 github.com/mattn/go-runewidth v0.0.9/go.mod h1:H031xJmbD/WCDINGzjvQ9THkh0rPKHF+m2gUSrubnMI=
 github.com/megaport/megaportgo v1.38.0 h1:2Qs2js9BmilUaz3rhGRqeMjCvIBwdMqqoehbOeONW1c=
 github.com/megaport/megaportgo v1.38.0/go.mod h1:6Vip0MPo9VMJONJM3FpN0uCjymzxzQvnwgb2U/msrik=
+github.com/megaport/megaportgo v1.40.1-0.20261207201911-d70c45c46881 h1:C3ver+Bfk14Cz3d1N9CvJ6EcUQjlmG6i3WY0VNzANqg=
+github.com/megaport/megaportgo v1.40.1-0.20261207201911-d70c45c46881/go.mod h1:6Vip0MPo9VMJONJM3FpN0uCjymzxzQvnwgb2U/msrik=
 github.com/mitchellh/copystructure v1.0.0/go.mod h1:SNtv71yrdKgLRyLFxmLdkAbkKEFWgYaq1OVrnRcwhnw=
 github.com/mitchellh/copystructure v1.2.0 h1:vpKXTN4ewci03Vljg/q9QvCGUDttBOGBIa15WveJJGw=
 github.com/mitchellh/copystructure v1.2.0/go.mod h1:qLl+cE2AmVv+CoeAwDPye/v+N2HKCj9FbZEVFJRxO9s=
