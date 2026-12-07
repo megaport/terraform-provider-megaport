@@ -109,14 +109,12 @@
       "TestAccMegaportIX_Basic",
       "TestAccMegaportIX_PromoCode",
       "TestAccMegaportIX_Upgrade"
-    ],
-    "ip-address": [
-      "TestAccMegaportIPAddress_Basic",
-      "TestAccMegaportIPAddress_InvalidMaskLength",
-      "TestAccMegaportIPAddress_ForceNew"
     ]
   },
   "excluded": {
-    "TestAccMegaportMVE_to_MVE_VXC": "NetAuto fails the VXC move between MVEs that the API spec allows, and teardown then fails on the stranded products"
+    "TestAccMegaportMVE_to_MVE_VXC": "NetAuto fails the VXC move between MVEs that the API spec allows, and teardown then fails on the stranded products",
+    "TestAccMegaportIPAddress_Basic": "The acceptance CI harness has no IP Address job yet and does not set the metro the tests order into; excluded until the harness runs the suite.",
+    "TestAccMegaportIPAddress_InvalidMaskLength": "The acceptance CI harness has no IP Address job yet and does not set the metro the tests order into; excluded until the harness runs the suite.",
+    "TestAccMegaportIPAddress_ForceNew": "The acceptance CI harness has no IP Address job yet and does not set the metro the tests order into; excluded until the harness runs the suite."
   }
 }
