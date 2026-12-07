@@ -713,9 +713,8 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 	state.PromoCode = plan.PromoCode
 
 	// The read returns the old values until the approval, and Terraform rejects them as an inconsistent result.
-	// An apply with no modify, such as a tag change, can still have planned values that wait on approval.
-	if len(pendingUIDs) > 0 || (contractTermMonths != port.ContractTermMonths &&
-		termChangePending(ctx, r.client.OrderApprovalService, port.ID)) {
+	// With no modify, a term the API lacks is one Read kept for a pending approval. The next Read checks it again.
+	if len(pendingUIDs) > 0 || contractTermMonths != port.ContractTermMonths {
 		state.Name = plan.Name
 		state.CostCentre = plan.CostCentre
 		state.MarketplaceVisibility = plan.MarketplaceVisibility

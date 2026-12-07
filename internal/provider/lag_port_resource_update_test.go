@@ -404,26 +404,17 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name      string
-		apiTerm   int
-		approvals []*megaport.OrderApproval
-		wantList  bool
-		wantKept  bool
+		name     string
+		apiTerm  int
+		wantKept bool
 	}{
 		{
-			name:      "a pending term change keeps the requested values",
-			apiTerm:   12,
-			approvals: pendingApproval(megaport.OrderApprovalTypeTermChange),
-			wantList:  true,
-			wantKept:  true,
-		},
-		{
-			name:     "no pending approval takes the API values",
+			name:     "a term the API has not applied keeps the requested values",
 			apiTerm:  12,
-			wantList: true,
+			wantKept: true,
 		},
 		{
-			name:    "a term that matches the API lists no approvals",
+			name:    "a term that matches the API takes the API values",
 			apiTerm: 24,
 		},
 	}
@@ -436,7 +427,7 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 			primary := *lagMember("lag-1", "lag-old", tc.apiTerm)
 			primary.ID = 101
 			svc := &lagUpdatePortService{primary: primary}
-			approvals := &readApprovalService{approvals: tc.approvals}
+			approvals := &readApprovalService{}
 			r := &lagPortResource{client: &megaport.Client{PortService: svc, OrderApprovalService: approvals}}
 
 			schemaResp := fwresource.SchemaResponse{}
@@ -467,7 +458,7 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 			if len(svc.modified) != 0 {
 				t.Errorf("modified %d ports (%v), want none", len(svc.modified), svc.modified)
 			}
-			assertApprovalList(t, approvals.requests, tc.wantList)
+			assertApprovalList(t, approvals.requests, false)
 			assertPendingWarning(t, resp.Diagnostics.Warnings(), false, "")
 
 			var got lagPortResourceModel
