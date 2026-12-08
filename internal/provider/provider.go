@@ -396,6 +396,7 @@ func (p *megaportProvider) Resources(_ context.Context) []func() resource.Resour
 		NewNATGatewayPacketFilterResource,
 		NewNATGatewayPrefixListResource,
 		NewDCIResource,
+		NewIPAddressResource,
 	}
 }
 
