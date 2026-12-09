@@ -242,7 +242,7 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				},
 			},
 			"contract_term_months": schema.Int64Attribute{
-				Description: "The term of the contract in months: valid values are 1, 12, 24, 36, 48, and 60. To set the product to a month-to-month contract with no minimum term, set the value to 1. For a managed account whose partner requires order approval, a term increase on a live port creates an approval request. Until approval, the port also keeps its old `name`, `cost_centre`, and `marketplace_visibility`. The apply completes with a warning, and state keeps the requested values until the approval resolves.",
+				Description: "The term of the contract in months: valid values are 1, 12, 24, 36, 48, and 60. To set the product to a month-to-month contract with no minimum term, set the value to 1. For a managed account whose partner requires order approval, a term increase on a live port creates an approval request. Until approval, the port also keeps its old `name`, `cost_centre`, and `marketplace_visibility`. The apply completes with a warning. While the provider can list order approvals, state keeps the requested values until the approval resolves.",
 				Required:    true,
 				Validators: []validator.Int64{
 					int64validator.OneOf(1, 12, 24, 36, 48, 60),
@@ -664,7 +664,7 @@ func termChangePending(ctx context.Context, approvals megaport.OrderApprovalServ
 	approvalType := megaport.OrderApprovalTypeTermChange
 	resp, err := approvals.ListOrderApprovals(ctx, &megaport.ListOrderApprovalsRequest{Status: &status, Type: &approvalType, ServiceIDs: []int{serviceID}})
 	if err != nil {
-		tflog.Debug(ctx, "Order approvals list failed", map[string]any{"service_id": serviceID, "error": err.Error()})
+		tflog.Warn(ctx, "Order approvals list failed", map[string]any{"service_id": serviceID, "error": err.Error()})
 		return false
 	}
 	return len(resp.OrderApprovals) > 0
