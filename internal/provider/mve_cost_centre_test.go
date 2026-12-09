@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"context"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -18,7 +17,7 @@ import (
 // centre in state. Only an explicit empty string clears it.
 func TestMVEResourceSchema_CostCentrePlanModifiers(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	r := &mveResource{}
 	base, objType := mveSchemaObjectType(t, ctx, r)
 
@@ -30,19 +29,25 @@ func TestMVEResourceSchema_CostCentrePlanModifiers(t *testing.T) {
 
 	tests := []struct {
 		name   string
+		state  types.String
 		config types.String
 		plan   types.String
 		want   types.String
 	}{
-		{name: "left out of the configuration", config: types.StringNull(), plan: types.StringUnknown(), want: types.StringValue("cc-1")},
-		{name: "set to empty in the configuration", config: types.StringValue(""), plan: types.StringValue(""), want: types.StringValue("")},
+		{name: "left out keeps the state value", state: types.StringValue("cc-1"), config: types.StringNull(), plan: types.StringUnknown(), want: types.StringValue("cc-1")},
+		{name: "left out keeps an empty state value", state: types.StringValue(""), config: types.StringNull(), plan: types.StringUnknown(), want: types.StringValue("")},
+		{name: "set to empty clears the state value", state: types.StringValue("cc-1"), config: types.StringValue(""), plan: types.StringValue(""), want: types.StringValue("")},
+		{name: "set to a new value replaces the state value", state: types.StringValue("cc-1"), config: types.StringValue("cc-2"), plan: types.StringValue("cc-2"), want: types.StringValue("cc-2")},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			stateRaw, err := tc.state.ToTerraformValue(ctx)
+			require.NoError(t, err)
 			stateAttrs := mvePriorStateAttrs(t, objType)
+			stateAttrs["cost_centre"] = stateRaw
 			state := tfsdk.State{Schema: base.Schema, Raw: tftypes.NewValue(objType, stateAttrs)}
 
 			planRaw, err := tc.plan.ToTerraformValue(ctx)
@@ -57,7 +62,7 @@ func TestMVEResourceSchema_CostCentrePlanModifiers(t *testing.T) {
 				State:       state,
 				ConfigValue: tc.config,
 				PlanValue:   tc.plan,
-				StateValue:  types.StringValue("cc-1"),
+				StateValue:  tc.state,
 			}
 			// Each modifier gets its own response and sees the previous plan value, as in the framework.
 			replace := false

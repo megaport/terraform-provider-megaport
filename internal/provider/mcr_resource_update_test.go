@@ -31,18 +31,19 @@ func TestMCRUpdate_SendsCostCentre(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		planned string
+		planned *string
 		want    string
 	}{
-		{name: "unchanged", planned: "cc-1", want: "cc-1"},
-		{name: "changed", planned: "cc-2", want: "cc-2"},
-		{name: "cleared", planned: "", want: ""},
+		{name: "unchanged", planned: new("cc-1"), want: "cc-1"},
+		{name: "changed", planned: new("cc-2"), want: "cc-2"},
+		{name: "cleared", planned: new(""), want: ""},
+		{name: "null keeps state", planned: nil, want: "cc-1"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
+			ctx := t.Context()
 
 			svc := &mcrUpdateService{}
 			r := &mcrResource{client: &megaport.Client{MCRService: svc}}
@@ -61,10 +62,11 @@ func TestMCRUpdate_SendsCostCentre(t *testing.T) {
 
 			r.Update(ctx, req, resp)
 
-			require.True(t, resp.Diagnostics.HasError())
+			require.Len(t, resp.Diagnostics.Errors(), 1)
+			assert.Equal(t, "Could not update MCR, unexpected error: stop after modify", resp.Diagnostics.Errors()[0].Detail())
 			require.Len(t, svc.modified, 1)
 			assert.Equal(t, "mcr-renamed", svc.modified[0].Name)
-			assert.Equal(t, megaport.PtrTo(tc.want), svc.modified[0].CostCentre)
+			assert.Equal(t, new(tc.want), svc.modified[0].CostCentre)
 		})
 	}
 }

@@ -143,7 +143,7 @@ func TestMVEResourceUpdate_MarketplaceVisibility(t *testing.T) {
 			require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
 			require.NotNil(t, sent)
 			assert.Equal(t, "mve-renamed", sent.Name)
-			assert.Equal(t, megaport.PtrTo("cc-1"), sent.CostCentre)
+			assert.Equal(t, new("cc-1"), sent.CostCentre)
 			assert.Equal(t, tc.wantSent, sent.MarketplaceVisibility)
 
 			var got types.Bool
