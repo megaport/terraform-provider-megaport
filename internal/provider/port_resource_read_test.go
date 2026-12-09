@@ -35,8 +35,8 @@ func (s *readApprovalService) ListOrderApprovals(_ context.Context, req *megapor
 	return &megaport.ListOrderApprovalsResponse{OrderApprovals: s.approvals}, nil
 }
 
-func pendingApproval(approvalType megaport.OrderApprovalType) []*megaport.OrderApproval {
-	return []*megaport.OrderApproval{{ServiceID: 101, Type: approvalType, Status: megaport.OrderApprovalStatusPending}}
+func pendingApproval() []*megaport.OrderApproval {
+	return []*megaport.OrderApproval{{ServiceID: 101, Type: megaport.OrderApprovalTypeTermChange, Status: megaport.OrderApprovalStatusPending}}
 }
 
 // portReadCases refresh a port whose state holds a term the API has not applied yet.
@@ -51,7 +51,7 @@ var portReadCases = []struct {
 }{
 	{
 		name:      "a pending term change keeps the requested values and warns",
-		approvals: pendingApproval(megaport.OrderApprovalTypeTermChange),
+		approvals: pendingApproval(),
 		wantList:  true,
 		wantKept:  true,
 	},
@@ -71,7 +71,7 @@ var portReadCases = []struct {
 	{
 		name:      "an import takes the API values",
 		imported:  true,
-		approvals: pendingApproval(megaport.OrderApprovalTypeTermChange),
+		approvals: pendingApproval(),
 	},
 }
 
