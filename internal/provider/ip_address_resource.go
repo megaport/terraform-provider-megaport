@@ -491,21 +491,21 @@ func (r *ipAddressResource) Read(ctx context.Context, req resource.ReadRequest, 
 }
 
 // Update the resource.
-func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan, state ipAddressResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	productUID := state.ProductUID.ValueString()
-
-	// The API update takes the whole resource. The immutable fields (metro,
-	// family, mask) must echo the current config; the provider marks them
-	// RequiresReplace, so a change arrives here only as unchanged values.
+// buildUpdateIPAddressRequest assembles the update body from the plan and state.
+// The API update takes the whole resource. The immutable fields (metro, family,
+// mask) are RequiresReplace, so they arrive here only as unchanged values and
+// just echo the current config.
+//
+// purpose, remark and projected_utilization_months are also RequiresReplace, so
+// the plan always carries the block's current values. They are resent because a
+// DESIGN block (one awaiting partner approval) clears any of them that are
+// omitted; an ordered block accepts them unchanged. Term is sent only when the
+// contract term actually changed: contract_term_months is computed, so the plan
+// always carries a value, and sending the current term back on an unrelated
+// update such as a rename would restart the contract.
+func buildUpdateIPAddressRequest(ctx context.Context, plan, state ipAddressResourceModel) (*megaport.UpdateIPAddressRequest, error) {
 	updateReq := &megaport.UpdateIPAddressRequest{
-		ProductUID: productUID,
+		ProductUID: state.ProductUID.ValueString(),
 		Name:       plan.ProductName.ValueString(),
 		MetroID:    int(plan.MetroID.ValueInt64()),
 		IPFamily:   plan.IPFamily.ValueString(),
@@ -517,10 +517,6 @@ func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateReque
 	if !plan.ServiceLevelReference.IsNull() && !plan.ServiceLevelReference.IsUnknown() {
 		updateReq.ServiceLevelReference = megaport.PtrTo(plan.ServiceLevelReference.ValueString())
 	}
-	// purpose, remark and projected_utilization_months are RequiresReplace, so
-	// the plan always carries the block's current values. Send them: a DESIGN
-	// block (one awaiting partner approval) clears any of these that are omitted,
-	// and an ordered block accepts them unchanged.
 	if !plan.Purpose.IsNull() && !plan.Purpose.IsUnknown() {
 		updateReq.Purpose = plan.Purpose.ValueString()
 	}
@@ -530,26 +526,40 @@ func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateReque
 	if !plan.ProjectedUtilizationMonths.IsNull() && !plan.ProjectedUtilizationMonths.IsUnknown() {
 		updateReq.ProjectedUtilizationMonths = int(plan.ProjectedUtilizationMonths.ValueInt64())
 	}
-	// Only re-term when the term actually changed. contract_term_months is
-	// computed, so the plan always carries a value; sending the current term
-	// back on an unrelated update (such as a rename) would restart the contract.
 	if !plan.ContractTermMonths.Equal(state.ContractTermMonths) &&
 		!plan.ContractTermMonths.IsNull() && !plan.ContractTermMonths.IsUnknown() {
 		updateReq.Term = megaport.PtrTo(int(plan.ContractTermMonths.ValueInt64()))
 	}
 
-	// Resource tags — the API replaces the block's tags with what's sent, and
-	// both an omitted and an empty list clear them. Send the plan's tags, or an
-	// empty slice when the user removed them all.
+	// The API replaces the block's tags with what's sent, and both an omitted
+	// and an empty list clear them. Send the plan's tags, or an empty slice when
+	// the user removed them all.
 	if plan.ResourceTags.IsNull() {
 		updateReq.ResourceTags = []megaport.ResourceTag{}
 	} else {
 		tags, err := toResourceTagSlice(ctx, plan.ResourceTags)
 		if err != nil {
-			resp.Diagnostics.AddError("Error converting resource tags", err.Error())
-			return
+			return nil, err
 		}
 		updateReq.ResourceTags = tags
+	}
+	return updateReq, nil
+}
+
+func (r *ipAddressResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state ipAddressResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	productUID := state.ProductUID.ValueString()
+
+	updateReq, err := buildUpdateIPAddressRequest(ctx, plan, state)
+	if err != nil {
+		resp.Diagnostics.AddError("Error converting resource tags", err.Error())
+		return
 	}
 
 	if _, err := r.client.IPAddressService.UpdateIPAddress(ctx, updateReq); err != nil {
