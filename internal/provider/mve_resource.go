@@ -1010,7 +1010,7 @@ func (r *mveResource) Update(ctx context.Context, req resource.UpdateRequest, re
 	modifyReq := &megaport.ModifyMVERequest{
 		MVEID:              state.UID.ValueString(),
 		Name:               name,
-		CostCentre:         costCentre,
+		CostCentre:         megaport.PtrTo(costCentre),
 		ContractTermMonths: contractTermMonths,
 		WaitForUpdate:      true,
 		WaitForTime:        waitForTime,

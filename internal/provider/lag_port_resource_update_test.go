@@ -373,8 +373,8 @@ func TestLagPortUpdate_ModifiesEveryMember(t *testing.T) {
 				if req.Name != tc.planName {
 					t.Errorf("modify %s sent name %q, want %q", req.PortID, req.Name, tc.planName)
 				}
-				if want := planModel.CostCentre.ValueString(); req.CostCentre != want {
-					t.Errorf("modify %s sent cost centre %q, want %q", req.PortID, req.CostCentre, want)
+				if want := planModel.CostCentre.ValueString(); req.CostCentre == nil || *req.CostCentre != want {
+					t.Errorf("modify %s sent cost centre %v, want %q", req.PortID, req.CostCentre, want)
 				}
 				if req.MarketplaceVisibility == nil || *req.MarketplaceVisibility != tc.planVisibility {
 					t.Errorf("modify %s sent visibility %v, want %t", req.PortID, req.MarketplaceVisibility, tc.planVisibility)

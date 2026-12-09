@@ -19,6 +19,12 @@ type MockSolutionService struct {
 	CapturedUpdateSolutionRequests []*megaport.UpdateSolutionRequest
 	CancelSolutionErr              error
 	CapturedCancelSolutionRequests []*megaport.CancelSolutionRequest
+	ListSolutionsResult            []*megaport.SolutionSummary
+	ListSolutionsErr               error
+	CancellationChargesResult      *megaport.SolutionCancellationCharges
+	CancellationChargesErr         error
+	LockSolutionErr                error
+	UnlockSolutionErr              error
 }
 
 var _ megaport.SolutionService = &MockSolutionService{}
@@ -51,4 +57,20 @@ func (m *MockSolutionService) UpdateSolution(_ context.Context, req *megaport.Up
 func (m *MockSolutionService) CancelSolution(_ context.Context, req *megaport.CancelSolutionRequest) error {
 	m.CapturedCancelSolutionRequests = append(m.CapturedCancelSolutionRequests, req)
 	return m.CancelSolutionErr
+}
+
+func (m *MockSolutionService) ListSolutions(_ context.Context, _ *megaport.ListSolutionsRequest) ([]*megaport.SolutionSummary, error) {
+	return m.ListSolutionsResult, m.ListSolutionsErr
+}
+
+func (m *MockSolutionService) GetSolutionCancellationCharges(_ context.Context, _ string) (*megaport.SolutionCancellationCharges, error) {
+	return m.CancellationChargesResult, m.CancellationChargesErr
+}
+
+func (m *MockSolutionService) LockSolution(_ context.Context, _ string) error {
+	return m.LockSolutionErr
+}
+
+func (m *MockSolutionService) UnlockSolution(_ context.Context, _ string) error {
+	return m.UnlockSolutionErr
 }
