@@ -55,8 +55,8 @@ func TestBuildUpdateIPAddressRequestResendsFieldsOnRename(t *testing.T) {
 	if req.ProjectedUtilizationMonths != 24 {
 		t.Errorf("ProjectedUtilizationMonths = %d, want 24", req.ProjectedUtilizationMonths)
 	}
-	if len(req.ResourceTags) != 1 {
-		t.Errorf("ResourceTags = %+v, want the block's tags resent", req.ResourceTags)
+	if len(req.ResourceTags) != 1 || req.ResourceTags[0].Key != "cost-centre" || req.ResourceTags[0].Value != "eng" {
+		t.Errorf("ResourceTags = %+v, want the block's cost-centre=eng tag resent", req.ResourceTags)
 	}
 	if req.Term != nil {
 		t.Errorf("Term = %d, want nil (an unchanged term must not restart the contract)", *req.Term)
@@ -66,7 +66,9 @@ func TestBuildUpdateIPAddressRequestResendsFieldsOnRename(t *testing.T) {
 	}
 }
 
-// Term is sent only when contract_term_months actually changed.
+// Term is sent only when contract_term_months actually changed. A block that
+// rolled to month-to-month sits on term 1, and the schema only offers 12, so the
+// one real change is 1 -> 12.
 func TestBuildUpdateIPAddressRequestSendsTermOnlyWhenChanged(t *testing.T) {
 	ctx := context.Background()
 	base := ipAddressResourceModel{
@@ -78,10 +80,10 @@ func TestBuildUpdateIPAddressRequestSendsTermOnlyWhenChanged(t *testing.T) {
 		ResourceTags: types.MapNull(types.StringType),
 	}
 	state := base
-	state.ContractTermMonths = types.Int64Value(12)
+	state.ContractTermMonths = types.Int64Value(1)
 
 	plan := base
-	plan.ContractTermMonths = types.Int64Value(12)
+	plan.ContractTermMonths = types.Int64Value(1)
 	req, err := buildUpdateIPAddressRequest(ctx, plan, state)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
@@ -90,12 +92,12 @@ func TestBuildUpdateIPAddressRequestSendsTermOnlyWhenChanged(t *testing.T) {
 		t.Errorf("unchanged term sent Term=%d, want nil", *req.Term)
 	}
 
-	plan.ContractTermMonths = types.Int64Value(24)
+	plan.ContractTermMonths = types.Int64Value(12)
 	req, err = buildUpdateIPAddressRequest(ctx, plan, state)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
-	if req.Term == nil || *req.Term != 24 {
-		t.Errorf("changed term: Term = %v, want 24", req.Term)
+	if req.Term == nil || *req.Term != 12 {
+		t.Errorf("re-term to 12: Term = %v, want 12", req.Term)
 	}
 }
