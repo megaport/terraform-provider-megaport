@@ -1,10 +1,12 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
@@ -208,18 +210,20 @@ func TestAccMegaportMVEAruba_Basic(t *testing.T) {
 	})
 }
 
+// TestAccMegaportMVEAruba_CostCentreRemoval creates the MVE with the latest
+// release, then checks that a rename without cost_centre keeps it and that
+// cost_centre = "" clears it.
 func TestAccMegaportMVEAruba_CostCentreRemoval(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
 	locationID, _ := findMVETestLocation(t, 4)
 	mveName := RandomTestName()
+	mveNameNew := RandomTestName()
 	mveKey := RandomTestName()
 	costCentreName := RandomTestName()
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{
-				Config: providerConfig + fmt.Sprintf(`
+
+	configFor := func(name, costCentreLine string) string {
+		return providerConfig + fmt.Sprintf(`
 				data "megaport_location" "test_location" {
 					id = %d
 				}
@@ -231,7 +235,7 @@ func TestAccMegaportMVEAruba_CostCentreRemoval(t *testing.T) {
 					product_name = "%s"
 					location_id = data.megaport_location.test_location.id
 					contract_term_months = 1
-					cost_centre = "%s"
+					%s
 					diversity_zone = "red"
 					vendor_config = {
 						vendor = "aruba"
@@ -257,57 +261,73 @@ func TestAccMegaportMVEAruba_CostCentreRemoval(t *testing.T) {
 					{
 						description = "Extra Plane"
 					}]
-				}`, locationID, MVEArubaImageID, mveName, costCentreName, mveName, mveKey),
+				}`, locationID, MVEArubaImageID, name, costCentreLine, mveName, mveKey)
+	}
+	withCostCentre := fmt.Sprintf("cost_centre = %q", costCentreName)
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"megaport": {Source: "megaport/megaport"},
+				},
+				Config: configFor(mveName, withCostCentre),
+				Check:  resource.TestCheckResourceAttr("megaport_mve.mve", "cost_centre", costCentreName),
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   configFor(mveName, withCostCentre),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   configFor(mveNameNew, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("megaport_mve.mve", plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue("megaport_mve.mve", tfjsonpath.New("cost_centre"), knownvalue.StringExact(costCentreName)),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("megaport_mve.mve", "product_name", mveNameNew),
 					resource.TestCheckResourceAttr("megaport_mve.mve", "cost_centre", costCentreName),
+					testAccCheckMVECostCentre("megaport_mve.mve", costCentreName),
 				),
 			},
 			{
-				Config: providerConfig + fmt.Sprintf(`
-				data "megaport_location" "test_location" {
-					id = %d
-				}
-				data "megaport_mve_images" "aruba" {
-					vendor_filter = "Aruba"
-					id_filter = %d
-				}
-				resource "megaport_mve" "mve" {
-					product_name = "%s"
-					location_id = data.megaport_location.test_location.id
-					contract_term_months = 1
-					cost_centre = ""
-					diversity_zone = "red"
-					vendor_config = {
-						vendor = "aruba"
-						product_size = "SMALL"
-						mve_label = "MVE 2/8"
-						image_id = data.megaport_mve_images.aruba.mve_images.0.id
-						account_name = "%s"
-						account_key = "%s"
-						system_tag = "Preconfiguration-aruba-test-1"
-					}
-					resource_tags = {
-						"key1" = "value1"
-					}
-					vnics = [{
-						description = "Data Plane"
-					},
-					{
-						description = "Control Plane"
-					},
-					{
-						description = "Management Plane"
-					},
-					{
-						description = "Extra Plane"
-					}]
-				}`, locationID, MVEArubaImageID, mveName, mveName, mveKey),
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   configFor(mveNameNew, `cost_centre = ""`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("megaport_mve.mve", "cost_centre", ""),
+					testAccCheckMVECostCentre("megaport_mve.mve", ""),
 				),
 			},
 		},
 	})
+}
+
+// testAccCheckMVECostCentre reads the MVE from the API, not from state.
+func testAccCheckMVECostCentre(name, want string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[name]
+		if !ok {
+			return fmt.Errorf("%s not found in state", name)
+		}
+		client, err := getTestClient()
+		if err != nil {
+			return err
+		}
+		mve, err := client.MVEService.GetMVE(context.Background(), rs.Primary.Attributes["product_uid"])
+		if err != nil {
+			return fmt.Errorf("could not read MVE %s: %w", rs.Primary.Attributes["product_uid"], err)
+		}
+		if mve.CostCentre != want {
+			return fmt.Errorf("MVE %s has cost centre %q, want %q", mve.UID, mve.CostCentre, want)
+		}
+		return nil
+	}
 }
 
 // TestAccMegaportMVEAruba_PromoCode exercises promo_code on megaport_mve
@@ -1184,8 +1204,7 @@ func checkMVEComputedPresent(name string) resource.TestCheckFunc {
 }
 
 // An MVE that drops the vnics attribute has to plan clean afterwards, with no
-// lifecycle block in the configuration. cost_centre is left unset throughout so
-// it joins the six other computed attributes the framework marks unknown.
+// lifecycle block in the configuration.
 func TestAccMegaportMVEAruba_VnicsRemoval(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
