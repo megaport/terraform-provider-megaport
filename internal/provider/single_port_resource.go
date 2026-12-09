@@ -558,15 +558,21 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		contractTermMonths = &months
 	}
 
-	_, modifyErr := r.client.PortService.ModifyPort(ctx, &megaport.ModifyPortRequest{
-		PortID:                plan.UID.ValueString(),
-		Name:                  name,
-		MarketplaceVisibility: &marketplaceVisibility,
-		ContractTermMonths:    contractTermMonths,
-		CostCentre:            costCentre,
-		WaitForUpdate:         true,
-		WaitForTime:           waitForTime,
-	})
+	// The API rejects any modify of a port with a pending approval, so a tag-only apply sends none.
+	modify := !plan.Name.Equal(state.Name) || !plan.CostCentre.Equal(state.CostCentre) ||
+		!plan.MarketplaceVisibility.Equal(state.MarketplaceVisibility) || !plan.ContractTermMonths.Equal(state.ContractTermMonths)
+	var modifyErr error
+	if modify {
+		_, modifyErr = r.client.PortService.ModifyPort(ctx, &megaport.ModifyPortRequest{
+			PortID:                plan.UID.ValueString(),
+			Name:                  name,
+			MarketplaceVisibility: &marketplaceVisibility,
+			ContractTermMonths:    contractTermMonths,
+			CostCentre:            costCentre,
+			WaitForUpdate:         true,
+			WaitForTime:           waitForTime,
+		})
+	}
 	pendingApproval := errors.Is(modifyErr, megaport.ErrModifyPendingApproval)
 	if modifyErr != nil && !pendingApproval {
 		resp.Diagnostics.AddError(
@@ -628,7 +634,8 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	state.PromoCode = plan.PromoCode
 
 	// The read returns the old values until the approval, and Terraform rejects them as an inconsistent result.
-	if pendingApproval {
+	// With no modify, a state term that differs from the API is one Read kept for a pending approval. The next Read checks it again.
+	if pendingApproval || (!modify && plan.ContractTermMonths.ValueInt64() != int64(port.ContractTermMonths)) {
 		state.Name = plan.Name
 		state.CostCentre = plan.CostCentre
 		state.MarketplaceVisibility = plan.MarketplaceVisibility
