@@ -247,6 +247,52 @@ func TestSinglePortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 	}
 }
 
+// TestSinglePortUpdate_ModifiesOnEachField covers a plan that changes one modify field and nothing else.
+func TestSinglePortUpdate_ModifiesOnEachField(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		change func(m *singlePortResourceModel)
+	}{
+		{"product_name", func(m *singlePortResourceModel) { m.Name = types.StringValue("port-new") }},
+		{"contract_term_months", func(m *singlePortResourceModel) { m.ContractTermMonths = types.Int64Value(24) }},
+		{"cost_centre", func(m *singlePortResourceModel) { m.CostCentre = types.StringValue("cc-2") }},
+		{"marketplace_visibility", func(m *singlePortResourceModel) { m.MarketplaceVisibility = types.BoolValue(true) }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+
+			svc := &singlePortUpdateService{}
+			r := &portResource{client: &megaport.Client{PortService: svc}}
+
+			schemaResp := fwresource.SchemaResponse{}
+			r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+
+			stateModel := singlePortUpdateTestModel("port-old", 12, "cc-1", false)
+			planModel := stateModel
+			tc.change(&planModel)
+			state := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
+			plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
+			if diags := state.Set(ctx, &stateModel); diags.HasError() {
+				t.Fatalf("building state: %v", diags.Errors())
+			}
+			if diags := plan.Set(ctx, &planModel); diags.HasError() {
+				t.Fatalf("building plan: %v", diags.Errors())
+			}
+
+			resp := fwresource.UpdateResponse{State: state}
+			r.Update(ctx, fwresource.UpdateRequest{State: state, Plan: plan}, &resp)
+			if len(svc.modified) != 1 {
+				t.Errorf("got %d modify calls, want 1", len(svc.modified))
+			}
+		})
+	}
+}
+
 func singlePortUpdateTestModel(name string, term int64, costCentre string, visibility bool) singlePortResourceModel {
 	return singlePortResourceModel{
 		UID:                   types.StringValue("port-1"),
