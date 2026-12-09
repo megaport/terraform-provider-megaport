@@ -988,7 +988,7 @@ func (r *mcrResource) Update(ctx context.Context, req resource.UpdateRequest, re
 		Name:                  name,
 		MarketplaceVisibility: &marketplaceVisibility,
 		ContractTermMonths:    contractTermMonths,
-		CostCentre:            megaport.PtrTo(costCentre),
+		CostCentre:            &costCentre,
 		MCRAsn:                mcrAsn,
 		WaitForUpdate:         true,
 		WaitForTime:           waitForTime,
