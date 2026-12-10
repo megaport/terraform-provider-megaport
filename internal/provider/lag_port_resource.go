@@ -518,9 +518,8 @@ func (r *lagPortResource) Read(ctx context.Context, req resource.ReadRequest, re
 	apiDiags := state.fromAPIPort(ctx, port, tags)
 	resp.Diagnostics.Append(apiDiags...)
 
-	// The API reads back the old values until the approval. State from an import or a failed create has no requested values to keep.
-	if !prior.ContractTermMonths.IsNull() && !prior.ContractTermMonths.Equal(state.ContractTermMonths) &&
-		termChangePending(ctx, r.client.OrderApprovalService, port.ID) {
+	// The API reads back the old values until the approval.
+	if termChangePending(ctx, r.client.OrderApprovalService, port.ID, prior.ContractTermMonths, state.ContractTermMonths) {
 		state.Name = prior.Name
 		state.CostCentre = prior.CostCentre
 		state.MarketplaceVisibility = prior.MarketplaceVisibility

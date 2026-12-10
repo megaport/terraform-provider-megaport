@@ -509,9 +509,8 @@ func (r *portResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	apiDiags := state.fromAPIPort(ctx, port, tags)
 	resp.Diagnostics.Append(apiDiags...)
 
-	// The API reads back the old values until the approval. State from an import or a failed create has no requested values to keep.
-	if !prior.ContractTermMonths.IsNull() && !prior.ContractTermMonths.Equal(state.ContractTermMonths) &&
-		termChangePending(ctx, r.client.OrderApprovalService, port.ID) {
+	// The API reads back the old values until the approval.
+	if termChangePending(ctx, r.client.OrderApprovalService, port.ID, prior.ContractTermMonths, state.ContractTermMonths) {
 		state.Name = prior.Name
 		state.CostCentre = prior.CostCentre
 		state.MarketplaceVisibility = prior.MarketplaceVisibility
@@ -657,9 +656,13 @@ func portPendingApprovalWarning(ports string) string {
 		"Until the approval, the API rejects any other modify of " + ports + "."
 }
 
-// termChangePending reports whether a term change on the port waits on order approval.
+// termChangePending reports whether the requested term on the port waits on order approval.
+// State from an import or a failed create has no requested term to keep.
 // A direct account cannot list approvals, and a failed list counts as none.
-func termChangePending(ctx context.Context, approvals megaport.OrderApprovalService, serviceID int) bool {
+func termChangePending(ctx context.Context, approvals megaport.OrderApprovalService, serviceID int, requested, read types.Int64) bool {
+	if requested.IsNull() || requested.Equal(read) {
+		return false
+	}
 	status := megaport.OrderApprovalStatusPending
 	approvalType := megaport.OrderApprovalTypeTermChange
 	resp, err := approvals.ListOrderApprovals(ctx, &megaport.ListOrderApprovalsRequest{Status: &status, Type: &approvalType, ServiceIDs: []int{serviceID}})
