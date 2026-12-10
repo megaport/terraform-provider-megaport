@@ -635,7 +635,7 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 				PortID:                member.UID,
 				Name:                  name,
 				MarketplaceVisibility: &marketplaceVisibility,
-				CostCentre:            costCentre,
+				CostCentre:            &costCentre,
 			}
 			if termChanged {
 				modifyReq.ContractTermMonths = &contractTermMonths

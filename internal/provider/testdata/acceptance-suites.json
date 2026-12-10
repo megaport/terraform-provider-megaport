@@ -4,6 +4,11 @@
       "TestAccMegaportDCI_Basic",
       "TestAccMegaportDCI_CostCentreRemoval"
     ],
+    "ip-address": [
+      "TestAccMegaportIPAddress_Basic",
+      "TestAccMegaportIPAddress_ForceNew",
+      "TestAccMegaportIPAddress_InvalidMaskLength"
+    ],
     "ports": [
       "TestAccMegaportLAGPort_Basic",
       "TestAccMegaportLAGPort_ContractTermUpdate",

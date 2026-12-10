@@ -52,3 +52,19 @@ func (m *MockSolutionService) CancelSolution(_ context.Context, req *megaport.Ca
 	m.CapturedCancelSolutionRequests = append(m.CapturedCancelSolutionRequests, req)
 	return m.CancelSolutionErr
 }
+
+func (m *MockSolutionService) ListSolutions(_ context.Context, _ *megaport.ListSolutionsRequest) ([]*megaport.SolutionSummary, error) {
+	return nil, nil
+}
+
+func (m *MockSolutionService) GetSolutionCancellationCharges(_ context.Context, _ string) (*megaport.SolutionCancellationCharges, error) {
+	return nil, nil
+}
+
+func (m *MockSolutionService) LockSolution(_ context.Context, _ string) error {
+	return nil
+}
+
+func (m *MockSolutionService) UnlockSolution(_ context.Context, _ string) error {
+	return nil
+}

@@ -568,7 +568,7 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 			Name:                  name,
 			MarketplaceVisibility: &marketplaceVisibility,
 			ContractTermMonths:    contractTermMonths,
-			CostCentre:            costCentre,
+			CostCentre:            &costCentre,
 			WaitForUpdate:         true,
 			WaitForTime:           waitForTime,
 		})

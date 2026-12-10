@@ -3256,6 +3256,7 @@ func (r *vxcResource) Update(ctx context.Context, req resource.UpdateRequest, re
 
 	// In Update, pass plan to preserve user-only configuration values
 	apiDiags := state.fromAPIVXC(ctx, vxc, tags, &plan)
+	state.CSPConnections = keepPlannedCSPConnections(ctx, plan.CSPConnections, state.CSPConnections, &resp.Diagnostics)
 	state.LastUpdated = types.StringValue(time.Now().Format(time.RFC850))
 	state.PromoCode = plan.PromoCode
 	state.ServiceKey = plan.ServiceKey
@@ -3764,6 +3765,36 @@ func vrouterInterfacesUnknown(ctx context.Context, conns types.List, diags *diag
 		}
 	}
 	list, listDiags := types.ListValueFrom(ctx, conns.ElementType(ctx), models)
+	diags.Append(listDiags...)
+	return list
+}
+
+// keepPlannedCSPConnections keeps the planned entries and fills unknown interfaces and ip_addresses from the read entry with the same resource_name.
+// It returns the read when an entry with unknown interfaces or ip_addresses has no read entry of that name. Terraform rejects an apply that changes a known planned value.
+func keepPlannedCSPConnections(ctx context.Context, planned, read types.List, diags *diag.Diagnostics) types.List {
+	var plannedModels, readModels []cspConnectionModel
+	diags.Append(planned.ElementsAs(ctx, &plannedModels, false)...)
+	diags.Append(read.ElementsAs(ctx, &readModels, false)...)
+	readByName := make(map[string]cspConnectionModel, len(readModels))
+	for _, m := range readModels {
+		readByName[m.ResourceName.ValueString()] = m
+	}
+	for i, m := range plannedModels {
+		if !m.Interfaces.IsUnknown() && !m.IPAddresses.IsUnknown() {
+			continue
+		}
+		got, ok := readByName[m.ResourceName.ValueString()]
+		if !ok {
+			return read
+		}
+		if m.Interfaces.IsUnknown() {
+			plannedModels[i].Interfaces = got.Interfaces
+		}
+		if m.IPAddresses.IsUnknown() {
+			plannedModels[i].IPAddresses = got.IPAddresses
+		}
+	}
+	list, listDiags := types.ListValueFrom(ctx, planned.ElementType(ctx), plannedModels)
 	diags.Append(listDiags...)
 	return list
 }

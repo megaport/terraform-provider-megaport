@@ -131,6 +131,11 @@ func TestSinglePortUpdate_PendingApproval(t *testing.T) {
 			if term := svc.modified[0].ContractTermMonths; term == nil || *term != 24 {
 				t.Errorf("modify sent term %v, want 24", term)
 			}
+			if cc := svc.modified[0].CostCentre; cc == nil {
+				t.Error("modify sent no cost centre, want cc-2")
+			} else if *cc != "cc-2" {
+				t.Errorf("modify sent cost centre %q, want cc-2", *cc)
+			}
 
 			warnings := resp.Diagnostics.Warnings()
 			switch {

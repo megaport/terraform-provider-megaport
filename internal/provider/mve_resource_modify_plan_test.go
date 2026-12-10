@@ -17,7 +17,6 @@ import (
 var mveComputedWithoutModifier = []string{
 	"contract_end_date",
 	"contract_start_date",
-	"cost_centre",
 	"last_updated",
 	"live_date",
 	"provisioning_status",
@@ -101,7 +100,7 @@ func mvePriorStateAttrs(t *testing.T, objType tftypes.Object) map[string]tftypes
 }
 
 // mveConfigAttrs builds the configuration left after vnics is deleted. The
-// seven restorable attributes are null here, which is what makes the framework
+// six restorable attributes are null here, which is what makes the framework
 // mark them unknown.
 func mveConfigAttrs(t *testing.T, objType tftypes.Object) map[string]tftypes.Value {
 	t.Helper()
@@ -127,7 +126,7 @@ func TestMVEResourceModifyPlan_ConvergesVnicsRemoval(t *testing.T) {
 	stateVal := tftypes.NewValue(objType, stateAttrs)
 
 	// vnics carries UseStateForUnknown, so by the time the resource-level
-	// method runs it already holds prior state again. The seven below do not.
+	// method runs it already holds prior state again. The six below do not.
 	planAttrs := copyAttrs(stateAttrs)
 	markUnknown(planAttrs, objType, mveComputedWithoutModifier...)
 	planVal := tftypes.NewValue(objType, planAttrs)

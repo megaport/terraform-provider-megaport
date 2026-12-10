@@ -518,6 +518,9 @@ func (r *mveResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Description: "The cost centre of the MVE.",
 				Optional:    true,
 				Computed:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"marketplace_visibility": schema.BoolAttribute{
 				Description: "Whether the MVE is visible in the Marketplace. Defaults to the API's own default when not set.",
@@ -1010,7 +1013,7 @@ func (r *mveResource) Update(ctx context.Context, req resource.UpdateRequest, re
 	modifyReq := &megaport.ModifyMVERequest{
 		MVEID:              state.UID.ValueString(),
 		Name:               name,
-		CostCentre:         costCentre,
+		CostCentre:         &costCentre,
 		ContractTermMonths: contractTermMonths,
 		WaitForUpdate:      true,
 		WaitForTime:        waitForTime,
@@ -1262,7 +1265,7 @@ func (r *mveResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 		}
 	}
 
-	// Removing vnics from a configuration leaves the seven Computed attributes
+	// Removing vnics from a configuration leaves the six Computed attributes
 	// without a plan modifier marked unknown, which plans an update forever.
 	restored, err := restoreComputedOnNoOpPlan(req.Plan.Raw, priorState, req.Config.Raw)
 	if err != nil {
