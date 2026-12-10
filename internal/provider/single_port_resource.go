@@ -658,7 +658,7 @@ func portPendingApprovalWarning(ports string) string {
 
 // termChangePending reports whether the requested term on the port waits on order approval.
 // State from an import or a failed create has no requested term to keep.
-// A direct account cannot list approvals, and a failed list counts as none.
+// A direct account cannot list approvals. A failed list counts as none, so state never keeps a term the approver rejected.
 func termChangePending(ctx context.Context, approvals megaport.OrderApprovalService, serviceID int, requested, read types.Int64) bool {
 	if requested.IsNull() || requested.Equal(read) {
 		return false
