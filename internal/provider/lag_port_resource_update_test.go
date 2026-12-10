@@ -71,6 +71,10 @@ func (s *lagUpdatePortService) ListPortResourceTags(_ context.Context, _ string)
 	return nil, nil
 }
 
+func (s *lagUpdatePortService) UpdatePortResourceTags(_ context.Context, _ string, _ map[string]string) error {
+	return nil
+}
+
 func lagMember(uid, name string, term int) *megaport.Port {
 	return &megaport.Port{UID: uid, Name: name, ContractTermMonths: term, CostCentre: "cc-1", AggregationID: 7}
 }
@@ -251,30 +255,34 @@ func TestLagPortUpdate_ModifiesEveryMember(t *testing.T) {
 			wantWarning:    "term increase on ports lag-2, lag-1 in LAG lag-1 needs order approval",
 		},
 		{
-			name:         "a failed read after a pending modify still warns",
-			planName:     "lag-new",
-			planTerm:     24,
-			planLagCount: 2,
-			listed:       []*megaport.Port{lagMember("lag-1", "lag-old", 12), lagMember("lag-2", "lag-old", 12)},
-			pending:      map[string]bool{"lag-1": true, "lag-2": true},
-			getErr:       errors.New("the stub rejects the read"),
-			wantModified: []string{"lag-2", "lag-1"},
-			wantTerm:     map[string]int{"lag-1": 24, "lag-2": 24},
-			wantError:    "the stub rejects the read",
-			wantWarning:  "term increase on ports lag-2, lag-1 in LAG lag-1 needs order approval",
+			name:           "a failed read after a pending modify still warns",
+			planName:       "lag-new",
+			planTerm:       24,
+			planCostCentre: "cc-2",
+			planVisibility: true,
+			planLagCount:   2,
+			listed:         []*megaport.Port{lagMember("lag-1", "lag-old", 12), lagMember("lag-2", "lag-old", 12)},
+			pending:        map[string]bool{"lag-1": true, "lag-2": true},
+			getErr:         errors.New("the stub rejects the read"),
+			wantModified:   []string{"lag-2", "lag-1"},
+			wantTerm:       map[string]int{"lag-1": 24, "lag-2": 24},
+			wantError:      "the stub rejects the read",
+			wantWarning:    "term increase on ports lag-2, lag-1 in LAG lag-1 needs order approval",
 		},
 		{
-			name:         "a failed modify after a pending member still warns about the pending one",
-			planName:     "lag-old",
-			planTerm:     24,
-			planLagCount: 2,
-			listed:       []*megaport.Port{lagMember("lag-1", "lag-old", 12), lagMember("lag-2", "lag-old", 12)},
-			pending:      map[string]bool{"lag-2": true},
-			failUID:      "lag-1",
-			wantModified: []string{"lag-2", "lag-1"},
-			wantTerm:     map[string]int{"lag-1": 24, "lag-2": 24},
-			wantError:    "port lag-1 in LAG lag-1 failed: the stub rejects the modify. Run the apply again to modify the remaining ports once no port in the LAG has a pending approval.",
-			wantWarning:  "term increase on port lag-2 in LAG lag-1 needs order approval",
+			name:           "a failed modify after a pending member still warns about the pending one",
+			planName:       "lag-new",
+			planTerm:       24,
+			planCostCentre: "cc-2",
+			planVisibility: true,
+			planLagCount:   2,
+			listed:         []*megaport.Port{lagMember("lag-1", "lag-old", 12), lagMember("lag-2", "lag-old", 12)},
+			pending:        map[string]bool{"lag-2": true},
+			failUID:        "lag-1",
+			wantModified:   []string{"lag-2", "lag-1"},
+			wantTerm:       map[string]int{"lag-1": 24, "lag-2": 24},
+			wantError:      "port lag-1 in LAG lag-1 failed: the stub rejects the modify. Run the apply again to modify the remaining ports once no port in the LAG has a pending approval.",
+			wantWarning:    "term increase on port lag-2 in LAG lag-1 needs order approval",
 		},
 		{
 			name:         "a failed list read modifies no port",
@@ -293,7 +301,7 @@ func TestLagPortUpdate_ModifiesEveryMember(t *testing.T) {
 
 			primary := megaport.Port{UID: "lag-1", Name: "lag-old", ContractTermMonths: 12, CostCentre: "cc-1", AggregationID: 7, LagCount: 2}
 			svc := &lagUpdatePortService{primary: primary, listed: tc.listed, listErr: tc.listErr, boughtUID: "lag-3", failUID: tc.failUID, pending: tc.pending, getErr: tc.getErr}
-			r := &lagPortResource{client: &megaport.Client{PortService: svc}}
+			r := &lagPortResource{client: &megaport.Client{PortService: svc, OrderApprovalService: &readApprovalService{}}}
 
 			schemaResp := fwresource.SchemaResponse{}
 			r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
@@ -341,22 +349,22 @@ func TestLagPortUpdate_ModifiesEveryMember(t *testing.T) {
 			case tc.wantWarning != "" && !strings.Contains(warnings[0].Detail(), tc.wantWarning):
 				t.Errorf("warning %q does not contain %q", warnings[0].Detail(), tc.wantWarning)
 			}
-			// Only a pending primary brings the old values back on refresh.
-			if tc.wantWarning != "" && len(warnings) == 1 {
-				if got, want := strings.Contains(warnings[0].Detail(), pendingApprovalRefreshNote), tc.pending["lag-1"]; got != want {
-					t.Errorf("warning %q has the refresh note: %t, want %t", warnings[0].Detail(), got, want)
-				}
-			}
 			// The API reads back the old values while the approval is pending, so state must keep the plan.
-			if tc.wantWarning != "" && tc.wantError == "" {
+			// A failed primary modify files no approval, so state keeps the prior values.
+			if tc.wantWarning != "" {
+				want := planModel
+				if tc.failUID != "" {
+					want = stateModel
+				}
 				var got lagPortResourceModel
 				if diags := resp.State.Get(ctx, &got); diags.HasError() {
 					t.Fatalf("reading state: %v", diags.Errors())
 				}
-				if !got.Name.Equal(planModel.Name) || !got.ContractTermMonths.Equal(planModel.ContractTermMonths) ||
-					!got.CostCentre.Equal(planModel.CostCentre) || !got.MarketplaceVisibility.Equal(planModel.MarketplaceVisibility) {
-					t.Errorf("state holds name %s, term %s, cost centre %s, visibility %s; want the planned values",
-						got.Name, got.ContractTermMonths, got.CostCentre, got.MarketplaceVisibility)
+				if !got.Name.Equal(want.Name) || !got.ContractTermMonths.Equal(want.ContractTermMonths) ||
+					!got.CostCentre.Equal(want.CostCentre) || !got.MarketplaceVisibility.Equal(want.MarketplaceVisibility) {
+					t.Errorf("state holds name %s, term %s, cost centre %s, visibility %s; want %s, %s, %s, %s",
+						got.Name, got.ContractTermMonths, got.CostCentre, got.MarketplaceVisibility,
+						want.Name, want.ContractTermMonths, want.CostCentre, want.MarketplaceVisibility)
 				}
 			}
 
@@ -389,6 +397,99 @@ func TestLagPortUpdate_ModifiesEveryMember(t *testing.T) {
 				case sendsTerm && (req.ContractTermMonths == nil || *req.ContractTermMonths != wantTerm):
 					t.Errorf("modify %s sent term %v, want %d", req.PortID, req.ContractTermMonths, wantTerm)
 				}
+			}
+		})
+	}
+}
+
+// TestLagPortUpdate_StateTermDiffersFromAPI covers an Update on a LAG whose state holds the values Read kept.
+func TestLagPortUpdate_StateTermDiffersFromAPI(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		apiTerm  int
+		rename   bool
+		wantKept bool
+	}{
+		{
+			name:     "a term the API has not applied keeps the requested values",
+			apiTerm:  12,
+			wantKept: true,
+		},
+		{
+			name:    "a term that matches the API takes the API values",
+			apiTerm: 24,
+		},
+		{
+			name:    "a modify the API accepts takes the API values",
+			apiTerm: 12,
+			rename:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+
+			primary := *lagMember("lag-1", "lag-old", tc.apiTerm)
+			primary.ID = 101
+			svc := &lagUpdatePortService{primary: primary, listed: []*megaport.Port{&primary, lagMember("lag-2", "lag-old", tc.apiTerm)}}
+			approvals := &readApprovalService{}
+			r := &lagPortResource{client: &megaport.Client{PortService: svc, OrderApprovalService: approvals}}
+
+			schemaResp := fwresource.SchemaResponse{}
+			r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+
+			stateModel := lagUpdateTestModel(t, "lag-new", 24, 2)
+			stateModel.CostCentre, stateModel.MarketplaceVisibility = types.StringValue("cc-2"), types.BoolValue(true)
+			planModel := stateModel
+			tags, diags := types.MapValueFrom(ctx, types.StringType, map[string]string{"team": "net"})
+			if diags.HasError() {
+				t.Fatalf("building resource_tags: %v", diags.Errors())
+			}
+			planModel.ResourceTags = tags
+			if tc.rename {
+				planModel.Name = types.StringValue("lag-renamed")
+			}
+			state := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
+			plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
+			if diags := state.Set(ctx, &stateModel); diags.HasError() {
+				t.Fatalf("building state: %v", diags.Errors())
+			}
+			if diags := plan.Set(ctx, &planModel); diags.HasError() {
+				t.Fatalf("building plan: %v", diags.Errors())
+			}
+
+			resp := fwresource.UpdateResponse{State: state}
+			r.Update(ctx, fwresource.UpdateRequest{State: state, Plan: plan}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected errors: %v", resp.Diagnostics.Errors())
+			}
+			if tc.rename != (len(svc.modified) > 0) {
+				t.Errorf("modified %d ports (%v), want a modify %t", len(svc.modified), svc.modified, tc.rename)
+			}
+			assertApprovalList(t, approvals.requests, false)
+			assertPendingWarning(t, resp.Diagnostics.Warnings(), false, "")
+
+			var got lagPortResourceModel
+			if diags := resp.State.Get(ctx, &got); diags.HasError() {
+				t.Fatalf("reading state: %v", diags.Errors())
+			}
+			// The response starts as the prior state, which holds the kept values.
+			if got.LastUpdated.IsNull() {
+				t.Fatal("Update wrote no state")
+			}
+			want := lagUpdateTestModel(t, primary.Name, int64(primary.ContractTermMonths), 2)
+			if tc.wantKept {
+				want = planModel
+			}
+			if !got.Name.Equal(want.Name) || !got.ContractTermMonths.Equal(want.ContractTermMonths) ||
+				!got.CostCentre.Equal(want.CostCentre) || !got.MarketplaceVisibility.Equal(want.MarketplaceVisibility) {
+				t.Errorf("state holds name %s, term %s, cost centre %s, visibility %s; want %s, %s, %s, %s",
+					got.Name, got.ContractTermMonths, got.CostCentre, got.MarketplaceVisibility,
+					want.Name, want.ContractTermMonths, want.CostCentre, want.MarketplaceVisibility)
 			}
 		})
 	}

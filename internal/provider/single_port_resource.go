@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	megaport "github.com/megaport/megaportgo"
 )
 
@@ -241,7 +242,7 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				},
 			},
 			"contract_term_months": schema.Int64Attribute{
-				Description: "The term of the contract in months: valid values are 1, 12, 24, 36, 48, and 60. To set the product to a month-to-month contract with no minimum term, set the value to 1. For a managed account whose partner requires order approval, a term increase on a live port creates an approval request. Until approval, the port also keeps its old `name`, `cost_centre`, and `marketplace_visibility`. The apply completes with a warning.",
+				Description: "The term of the contract in months: valid values are 1, 12, 24, 36, 48, and 60. To set the product to a month-to-month contract with no minimum term, set the value to 1. For a managed account whose partner requires order approval, a term increase on a live port creates an approval request. Until approval, the port also keeps its old `name`, `cost_centre`, and `marketplace_visibility`. The apply completes with a warning. While the provider can list order approvals, state keeps the requested values until the approval resolves.",
 				Required:    true,
 				Validators: []validator.Int64{
 					int64validator.OneOf(1, 12, 24, 36, 48, 60),
@@ -504,8 +505,18 @@ func (r *portResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 
+	prior := state
 	apiDiags := state.fromAPIPort(ctx, port, tags)
 	resp.Diagnostics.Append(apiDiags...)
+
+	// The API reads back the old values until the approval.
+	if termChangePending(ctx, r.client.OrderApprovalService, port.ID, prior.ContractTermMonths, state.ContractTermMonths) {
+		state.Name = prior.Name
+		state.CostCentre = prior.CostCentre
+		state.MarketplaceVisibility = prior.MarketplaceVisibility
+		state.ContractTermMonths = prior.ContractTermMonths
+		resp.Diagnostics.AddWarning("Port change pending approval", portPendingApprovalWarning("port "+port.UID))
+	}
 
 	// Set refreshed state
 	diags = resp.State.Set(ctx, &state)
@@ -546,15 +557,21 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		contractTermMonths = &months
 	}
 
-	_, modifyErr := r.client.PortService.ModifyPort(ctx, &megaport.ModifyPortRequest{
-		PortID:                plan.UID.ValueString(),
-		Name:                  name,
-		MarketplaceVisibility: &marketplaceVisibility,
-		ContractTermMonths:    contractTermMonths,
-		CostCentre:            &costCentre,
-		WaitForUpdate:         true,
-		WaitForTime:           waitForTime,
-	})
+	// The API rejects any modify of a port with a pending approval, so a tag-only apply sends none.
+	modify := !plan.Name.Equal(state.Name) || !plan.CostCentre.Equal(state.CostCentre) ||
+		!plan.MarketplaceVisibility.Equal(state.MarketplaceVisibility) || !plan.ContractTermMonths.Equal(state.ContractTermMonths)
+	var modifyErr error
+	if modify {
+		_, modifyErr = r.client.PortService.ModifyPort(ctx, &megaport.ModifyPortRequest{
+			PortID:                plan.UID.ValueString(),
+			Name:                  name,
+			MarketplaceVisibility: &marketplaceVisibility,
+			ContractTermMonths:    contractTermMonths,
+			CostCentre:            &costCentre,
+			WaitForUpdate:         true,
+			WaitForTime:           waitForTime,
+		})
+	}
 	pendingApproval := errors.Is(modifyErr, megaport.ErrModifyPendingApproval)
 	if modifyErr != nil && !pendingApproval {
 		resp.Diagnostics.AddError(
@@ -564,8 +581,12 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	if pendingApproval {
-		resp.Diagnostics.AddWarning("Port change pending approval",
-			portPendingApprovalWarning("port "+plan.UID.ValueString())+pendingApprovalRefreshNote)
+		resp.Diagnostics.AddWarning("Port change pending approval", portPendingApprovalWarning("port "+plan.UID.ValueString()))
+		// Save the requested values now: an error below returns before the final state write.
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("product_name"), plan.Name)...)
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("cost_centre"), plan.CostCentre)...)
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("marketplace_visibility"), plan.MarketplaceVisibility)...)
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("contract_term_months"), plan.ContractTermMonths)...)
 	}
 
 	port, portErr := r.client.PortService.GetPort(ctx, plan.UID.ValueString())
@@ -612,7 +633,8 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	state.PromoCode = plan.PromoCode
 
 	// The read returns the old values until the approval, and Terraform rejects them as an inconsistent result.
-	if pendingApproval {
+	// With no modify, a state term that differs from the API is one Read kept for a pending approval. The next Read checks it again.
+	if pendingApproval || (!modify && plan.ContractTermMonths.ValueInt64() != int64(port.ContractTermMonths)) {
 		state.Name = plan.Name
 		state.CostCentre = plan.CostCentre
 		state.MarketplaceVisibility = plan.MarketplaceVisibility
@@ -634,7 +656,22 @@ func portPendingApprovalWarning(ports string) string {
 		"Until the approval, the API rejects any other modify of " + ports + "."
 }
 
-const pendingApprovalRefreshNote = " A refresh also brings the old values back into the plan until then."
+// termChangePending reports whether the requested term on the port waits on order approval.
+// State from an import or a failed create has no requested term to keep.
+// A direct account cannot list approvals. A failed list counts as none, so state never keeps a term the approver rejected.
+func termChangePending(ctx context.Context, approvals megaport.OrderApprovalService, serviceID int, requested, read types.Int64) bool {
+	if requested.IsNull() || requested.Equal(read) {
+		return false
+	}
+	status := megaport.OrderApprovalStatusPending
+	approvalType := megaport.OrderApprovalTypeTermChange
+	resp, err := approvals.ListOrderApprovals(ctx, &megaport.ListOrderApprovalsRequest{Status: &status, Type: &approvalType, ServiceIDs: []int{serviceID}})
+	if err != nil {
+		tflog.Warn(ctx, "Order approvals list failed", map[string]any{"service_id": serviceID, "error": err.Error()})
+		return false
+	}
+	return len(resp.OrderApprovals) > 0
+}
 
 // Delete deletes the resource and removes the Terraform state on success.
 func (r *portResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

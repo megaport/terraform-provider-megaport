@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -230,7 +229,7 @@ func (r *lagPortResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 			},
 			"contract_term_months": schema.Int64Attribute{
-				Description: "The term of the contract in months: valid values are 1, 12, 24, 36, 48, and 60. To set the product to a month-to-month contract with no minimum term, set the value to 1. For a managed account whose partner requires order approval, a term increase on a live LAG creates an approval request for each port. Until approval, each port also keeps its old `name`, `cost_centre`, and `marketplace_visibility`. The apply completes with a warning.",
+				Description: "The term of the contract in months: valid values are 1, 12, 24, 36, 48, and 60. To set the product to a month-to-month contract with no minimum term, set the value to 1. For a managed account whose partner requires order approval, a term increase on a live LAG creates an approval request for each port. Until approval, each port also keeps its old `name`, `cost_centre`, and `marketplace_visibility`. The apply completes with a warning. While the provider can list order approvals, state keeps the requested values until the approval resolves.",
 				Required:    true,
 				Validators: []validator.Int64{
 					int64validator.OneOf(1, 12, 24, 36, 48, 60),
@@ -515,8 +514,18 @@ func (r *lagPortResource) Read(ctx context.Context, req resource.ReadRequest, re
 	}
 
 	// Populate the state with the port details
+	prior := state
 	apiDiags := state.fromAPIPort(ctx, port, tags)
 	resp.Diagnostics.Append(apiDiags...)
+
+	// The API reads back the old values until the approval.
+	if termChangePending(ctx, r.client.OrderApprovalService, port.ID, prior.ContractTermMonths, state.ContractTermMonths) {
+		state.Name = prior.Name
+		state.CostCentre = prior.CostCentre
+		state.MarketplaceVisibility = prior.MarketplaceVisibility
+		state.ContractTermMonths = prior.ContractTermMonths
+		warnLagPendingApproval(&resp.Diagnostics, state.UID.ValueString(), []string{port.UID})
+	}
 
 	// Populate the LAG port UIDs
 	if len(port.LagPortUIDs) > 0 {
@@ -585,9 +594,11 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 	contractTermMonths := int(plan.ContractTermMonths.ValueInt64())
 	var pendingUIDs []string
 
+	modify := !plan.Name.Equal(state.Name) || !plan.CostCentre.Equal(state.CostCentre) ||
+		!plan.MarketplaceVisibility.Equal(state.MarketplaceVisibility) || !plan.ContractTermMonths.Equal(state.ContractTermMonths)
+
 	// The API modifies only the port named in the call, so each member gets its own.
-	if !plan.Name.Equal(state.Name) || !plan.CostCentre.Equal(state.CostCentre) ||
-		!plan.MarketplaceVisibility.Equal(state.MarketplaceVisibility) || !plan.ContractTermMonths.Equal(state.ContractTermMonths) {
+	if modify {
 		members, err := r.lagMembers(ctx, plan.UID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError(
@@ -635,6 +646,14 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 			// Each port gets its own approval request, so the loop still modifies the rest.
 			if errors.Is(err, megaport.ErrModifyPendingApproval) {
 				pendingUIDs = append(pendingUIDs, member.UID)
+				// Read keeps the requested values only while the primary has a pending approval.
+				// Save them now: an error below returns before the final state write.
+				if member.UID == plan.UID.ValueString() {
+					resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("product_name"), plan.Name)...)
+					resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("cost_centre"), plan.CostCentre)...)
+					resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("marketplace_visibility"), plan.MarketplaceVisibility)...)
+					resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("contract_term_months"), plan.ContractTermMonths)...)
+				}
 				continue
 			}
 			if err != nil {
@@ -695,7 +714,8 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 	state.PromoCode = plan.PromoCode
 
 	// The read returns the old values until the approval, and Terraform rejects them as an inconsistent result.
-	if len(pendingUIDs) > 0 {
+	// With no modify, a state term that differs from the API is one Read kept for a pending approval. The next Read checks it again.
+	if len(pendingUIDs) > 0 || (!modify && contractTermMonths != port.ContractTermMonths) {
 		state.Name = plan.Name
 		state.CostCentre = plan.CostCentre
 		state.MarketplaceVisibility = plan.MarketplaceVisibility
@@ -728,12 +748,8 @@ func warnLagPendingApproval(diags *diag.Diagnostics, lagUID string, pendingUIDs 
 	if len(pendingUIDs) > 1 {
 		ports = "ports "
 	}
-	msg := portPendingApprovalWarning(ports + strings.Join(pendingUIDs, ", ") + " in LAG " + lagUID)
-	// Read returns the primary port only, so the old values come back only when the primary is pending.
-	if slices.Contains(pendingUIDs, lagUID) {
-		msg += pendingApprovalRefreshNote
-	}
-	diags.AddWarning("LAG port change pending approval", msg)
+	diags.AddWarning("LAG port change pending approval",
+		portPendingApprovalWarning(ports+strings.Join(pendingUIDs, ", ")+" in LAG "+lagUID))
 }
 
 // Delete deletes the resource and removes the Terraform state on success.
