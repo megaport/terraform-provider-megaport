@@ -402,13 +402,14 @@ func TestLagPortUpdate_ModifiesEveryMember(t *testing.T) {
 	}
 }
 
-// TestLagPortUpdate_PendingTermChangeWithoutModify covers a tag change on a LAG whose state holds the values Read kept.
-func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
+// TestLagPortUpdate_StateTermDiffersFromAPI covers an Update on a LAG whose state holds the values Read kept.
+func TestLagPortUpdate_StateTermDiffersFromAPI(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name     string
 		apiTerm  int
+		rename   bool
 		wantKept bool
 	}{
 		{
@@ -420,6 +421,11 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 			name:    "a term that matches the API takes the API values",
 			apiTerm: 24,
 		},
+		{
+			name:    "a modify the API accepts takes the API values",
+			apiTerm: 12,
+			rename:  true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -429,7 +435,7 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 
 			primary := *lagMember("lag-1", "lag-old", tc.apiTerm)
 			primary.ID = 101
-			svc := &lagUpdatePortService{primary: primary}
+			svc := &lagUpdatePortService{primary: primary, listed: []*megaport.Port{&primary, lagMember("lag-2", "lag-old", tc.apiTerm)}}
 			approvals := &readApprovalService{}
 			r := &lagPortResource{client: &megaport.Client{PortService: svc, OrderApprovalService: approvals}}
 
@@ -444,6 +450,9 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 				t.Fatalf("building resource_tags: %v", diags.Errors())
 			}
 			planModel.ResourceTags = tags
+			if tc.rename {
+				planModel.Name = types.StringValue("lag-renamed")
+			}
 			state := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
 			plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)}
 			if diags := state.Set(ctx, &stateModel); diags.HasError() {
@@ -458,8 +467,8 @@ func TestLagPortUpdate_PendingTermChangeWithoutModify(t *testing.T) {
 			if resp.Diagnostics.HasError() {
 				t.Fatalf("unexpected errors: %v", resp.Diagnostics.Errors())
 			}
-			if len(svc.modified) != 0 {
-				t.Errorf("modified %d ports (%v), want none", len(svc.modified), svc.modified)
+			if tc.rename != (len(svc.modified) > 0) {
+				t.Errorf("modified %d ports (%v), want a modify %t", len(svc.modified), svc.modified, tc.rename)
 			}
 			assertApprovalList(t, approvals.requests, false)
 			assertPendingWarning(t, resp.Diagnostics.Warnings(), false, "")

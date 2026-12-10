@@ -594,9 +594,11 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 	contractTermMonths := int(plan.ContractTermMonths.ValueInt64())
 	var pendingUIDs []string
 
+	modify := !plan.Name.Equal(state.Name) || !plan.CostCentre.Equal(state.CostCentre) ||
+		!plan.MarketplaceVisibility.Equal(state.MarketplaceVisibility) || !plan.ContractTermMonths.Equal(state.ContractTermMonths)
+
 	// The API modifies only the port named in the call, so each member gets its own.
-	if !plan.Name.Equal(state.Name) || !plan.CostCentre.Equal(state.CostCentre) ||
-		!plan.MarketplaceVisibility.Equal(state.MarketplaceVisibility) || !plan.ContractTermMonths.Equal(state.ContractTermMonths) {
+	if modify {
 		members, err := r.lagMembers(ctx, plan.UID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError(
@@ -713,7 +715,7 @@ func (r *lagPortResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	// The read returns the old values until the approval, and Terraform rejects them as an inconsistent result.
 	// With no modify, a state term that differs from the API is one Read kept for a pending approval. The next Read checks it again.
-	if len(pendingUIDs) > 0 || contractTermMonths != port.ContractTermMonths {
+	if len(pendingUIDs) > 0 || (!modify && contractTermMonths != port.ContractTermMonths) {
 		state.Name = plan.Name
 		state.CostCentre = plan.CostCentre
 		state.MarketplaceVisibility = plan.MarketplaceVisibility
