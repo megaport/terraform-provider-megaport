@@ -114,7 +114,7 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 					resource.TestCheckResourceAttr(dciResourceName, "a_end_diversity_zone", "red"),
 					resource.TestCheckResourceAttr(dciResourceName, "b_end_diversity_zone", "red"),
 					checkDCIHolds(name, costCentre),
-					checkDCIPortsInZone("red"),
+					checkDCIZonesMatchPorts(),
 				),
 			},
 			{
@@ -169,7 +169,8 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 }
 
 // TestAccMegaportDCI_CostCentreRemoval checks that removing cost_centre from the configuration keeps the current value,
-// and that an empty cost_centre clears it.
+// and that an empty cost_centre clears it. It orders the DCI without diversity zones,
+// and checks that the state shows the zone each Port was placed in.
 func TestAccMegaportDCI_CostCentreRemoval(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
@@ -183,6 +184,7 @@ func TestAccMegaportDCI_CostCentreRemoval(t *testing.T) {
 	removed.costCentre = nil
 	cleared := created
 	cleared.costCentre = &noCostCentre
+	placedZone := regexp.MustCompile("^(red|blue)$")
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -193,6 +195,11 @@ func TestAccMegaportDCI_CostCentreRemoval(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(dciResourceName, "cost_centre", costCentre),
 					checkDCIHolds(name, costCentre),
+					// The configuration names no zone, so Megaport places each Port, and the state shows where.
+					// Both locations offer a zone at this speed, so neither is empty.
+					resource.TestMatchResourceAttr(dciResourceName, "a_end_diversity_zone", placedZone),
+					resource.TestMatchResourceAttr(dciResourceName, "b_end_diversity_zone", placedZone),
+					checkDCIZonesMatchPorts(),
 				),
 			},
 			// Removing cost_centre from the configuration keeps the current value.
@@ -225,9 +232,9 @@ func TestAccMegaportDCI_CostCentreRemoval(t *testing.T) {
 	})
 }
 
-// checkDCIPortsInZone fails when a Port of the DCI is not in zone. The state takes the zones from the DCI,
-// so the Ports are read to check where they were ordered.
-func checkDCIPortsInZone(zone string) resource.TestCheckFunc {
+// checkDCIZonesMatchPorts fails when a diversity zone in state is not the zone its Port is in.
+// The state takes the zones from the DCI, so the Ports are read to check where they were ordered or placed.
+func checkDCIZonesMatchPorts() resource.TestCheckFunc {
 	return func(state *terraform.State) error {
 		rs, ok := state.RootModule().Resources[dciResourceName]
 		if !ok {
@@ -237,14 +244,15 @@ func checkDCIPortsInZone(zone string) resource.TestCheckFunc {
 		if err != nil {
 			return err
 		}
-		for _, attr := range []string{"a_end_port_uid", "b_end_port_uid"} {
-			portUID := rs.Primary.Attributes[attr]
+		for _, end := range []string{"a_end", "b_end"} {
+			portUID := rs.Primary.Attributes[end+"_port_uid"]
+			zone := rs.Primary.Attributes[end+"_diversity_zone"]
 			port, err := client.PortService.GetPort(context.Background(), portUID)
 			if err != nil {
 				return fmt.Errorf("could not read Port %s: %w", portUID, err)
 			}
 			if port.DiversityZone != zone {
-				return fmt.Errorf("Port %s is in the diversity zone %q, want %s", portUID, port.DiversityZone, zone)
+				return fmt.Errorf("Port %s is in the diversity zone %q, and %s_diversity_zone is %q", portUID, port.DiversityZone, end, zone)
 			}
 		}
 		return nil
