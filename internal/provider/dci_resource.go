@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -34,6 +35,8 @@ type dciResourceModel struct {
 	Name               types.String `tfsdk:"name"`
 	AEndLocationID     types.Int64  `tfsdk:"a_end_location_id"`
 	BEndLocationID     types.Int64  `tfsdk:"b_end_location_id"`
+	AEndDiversityZone  types.String `tfsdk:"a_end_diversity_zone"`
+	BEndDiversityZone  types.String `tfsdk:"b_end_diversity_zone"`
 	Speed              types.Int64  `tfsdk:"speed"`
 	ContractTermMonths types.Int64  `tfsdk:"contract_term_months"`
 	AutoRenew          types.Bool   `tfsdk:"auto_renew"`
@@ -44,8 +47,9 @@ type dciResourceModel struct {
 	VXCUID             types.String `tfsdk:"vxc_uid"`
 }
 
-// fromAPI fills the model from a DCI and its billing.
-func (orm *dciResourceModel) fromAPI(solution *megaport.Solution, billable *megaport.SolutionBillable) {
+// fromAPI fills the model from a DCI and its billing. It warns when it keeps a diversity zone the API no longer reports.
+func (orm *dciResourceModel) fromAPI(solution *megaport.Solution, billable *megaport.SolutionBillable) diag.Diagnostics {
+	var diags diag.Diagnostics
 	orm.UID = types.StringValue(solution.UID)
 	orm.Name = types.StringValue(solution.Name)
 	orm.CostCentre = types.StringValue(solution.ServiceLevelReference)
@@ -71,10 +75,15 @@ func (orm *dciResourceModel) fromAPI(solution *megaport.Solution, billable *mega
 		orm.ContractTermMonths = types.Int64Value(int64(billable.ContractTermMonths))
 	}
 	orm.AutoRenew = types.BoolValue(billable.AutoRenewTerm)
+
+	orm.AEndDiversityZone = dciPortZone(orm.AEndDiversityZone, solution, megaport.SolutionMemberRoleAEndPort, "a_end_diversity_zone", &diags)
+	orm.BEndDiversityZone = dciPortZone(orm.BEndDiversityZone, solution, megaport.SolutionMemberRoleBEndPort, "b_end_diversity_zone", &diags)
+	return diags
 }
 
 // fillUnknown takes from another model each value the plan of an update may not know.
 // These are the computed values: the status always, and the others when the state does not hold them yet.
+// The diversity zones are among the others: a state written before the provider had them does not hold them.
 // The rest are required, have a default, or, for the DCI's UID, are always in state.
 func (orm *dciResourceModel) fillUnknown(from dciResourceModel) {
 	fill := func(to *types.String, from types.String) {
@@ -83,10 +92,22 @@ func (orm *dciResourceModel) fillUnknown(from dciResourceModel) {
 		}
 	}
 	fill(&orm.CostCentre, from.CostCentre)
+	fill(&orm.AEndDiversityZone, from.AEndDiversityZone)
+	fill(&orm.BEndDiversityZone, from.BEndDiversityZone)
 	fill(&orm.ProvisioningStatus, from.ProvisioningStatus)
 	fill(&orm.AEndPortUID, from.AEndPortUID)
 	fill(&orm.BEndPortUID, from.BEndPortUID)
 	fill(&orm.VXCUID, from.VXCUID)
+}
+
+// dciMember returns the member of a DCI with the given role, or the zero member when the DCI has none.
+func dciMember(s *megaport.Solution, role string) megaport.SolutionMember {
+	for _, m := range s.Members {
+		if m.Role == role {
+			return m
+		}
+	}
+	return megaport.SolutionMember{}
 }
 
 // dciLocationID returns the location of one end of a DCI: the DCI's own, or else that of the Port at that end.
@@ -94,12 +115,29 @@ func dciLocationID(s *megaport.Solution, locationID int, portRole string) int {
 	if locationID != 0 {
 		return locationID
 	}
-	for _, m := range s.Members {
-		if m.Role == portRole {
-			return m.LocationID
-		}
+	return dciMember(s, portRole).LocationID
+}
+
+// dciPortZone returns the diversity zone of the Port at one end of a DCI, for the attribute named attrName.
+// A zone the API stops reporting is kept, as for the other resources: taking the empty value
+// would make the plan refuse the zone that is still in the configuration.
+func dciPortZone(current types.String, s *megaport.Solution, portRole, attrName string, diags *diag.Diagnostics) types.String {
+	return diversityZoneFromAPIAt(current, dciMember(s, portRole).DiversityZone, s.UID, path.Root(attrName), diags)
+}
+
+// dciDiversityZoneAttribute returns the schema of the diversity zone of the Port at one end of a DCI.
+func dciDiversityZoneAttribute(end string) schema.StringAttribute {
+	return schema.StringAttribute{
+		Description: "The diversity zone of the " + end + " Port: `red` or `blue`. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out: an empty string is not accepted. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.",
+		Optional:    true,
+		Computed:    true,
+		// The API takes a value it does not know as no zone, and reads back the zone in lowercase,
+		// so any other value would order the DCI and then differ from what is read back.
+		Validators: []validator.String{stringvalidator.OneOf("red", "blue")},
+		PlanModifiers: []planmodifier.String{
+			stringplanmodifier.UseStateForUnknown(),
+		},
 	}
-	return 0
 }
 
 // NewDCIResource is a helper function to simplify the provider implementation.
@@ -120,7 +158,7 @@ func (r *dciResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 // Schema defines the schema for the resource.
 func (r *dciResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Data Centre Interconnect (DCI) Resource for the Megaport Terraform Provider. A DCI is a Port at each of two locations and a VXC between them, ordered, priced and billed as one item. This resource orders a DCI, reads it, changes its name and cost centre, and cancels it on destroy. Canceling a DCI cancels both Ports and the VXC at once. Other changes are not supported yet.",
+		Description: "Data Centre Interconnect (DCI) Resource for the Megaport Terraform Provider. A DCI is a Port at each of two locations and a VXC between them, ordered, priced and billed as one item. This resource orders a DCI, with an optional diversity zone for each Port, reads it, changes its name and cost centre, and cancels it on destroy. Canceling a DCI cancels both Ports and the VXC at once. Other changes are not supported yet.",
 		Attributes: map[string]schema.Attribute{
 			"solution_uid": schema.StringAttribute{
 				Description: "The unique identifier of the DCI.",
@@ -142,6 +180,8 @@ func (r *dciResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Description: "The numeric location ID of the B-End Port. This value can be retrieved from the data source megaport_location.",
 				Required:    true,
 			},
+			"a_end_diversity_zone": dciDiversityZoneAttribute("A-End"),
+			"b_end_diversity_zone": dciDiversityZoneAttribute("B-End"),
 			"speed": schema.Int64Attribute{
 				Description: "The speed of the DCI in Mbps. Both Ports and the VXC are ordered at this speed, and both locations must offer it.",
 				Required:    true,
@@ -217,8 +257,11 @@ func (r *dciResource) Create(ctx context.Context, req resource.CreateRequest, re
 		Term:                  int(plan.ContractTermMonths.ValueInt64()),
 		AutoRenewTerm:         plan.AutoRenew.ValueBool(),
 		ServiceLevelReference: plan.CostCentre.ValueString(),
-		WaitForProvision:      true,
-		WaitForTime:           waitForTime,
+		// An empty zone is left out of the order, and Megaport places that Port.
+		AEndDiversityZone: plan.AEndDiversityZone.ValueString(),
+		BEndDiversityZone: plan.BEndDiversityZone.ValueString(),
+		WaitForProvision:  true,
+		WaitForTime:       waitForTime,
 	})
 	if err != nil && createdDCI == nil {
 		resp.Diagnostics.AddError(
@@ -253,7 +296,7 @@ func (r *dciResource) Create(ctx context.Context, req resource.CreateRequest, re
 	}
 
 	// update the plan with the DCI info
-	plan.fromAPI(solution, billable)
+	resp.Diagnostics.Append(plan.fromAPI(solution, billable)...)
 
 	// Set state to fully populated data
 	diags = resp.State.Set(ctx, plan)
@@ -305,7 +348,7 @@ func (r *dciResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 		return
 	}
 
-	state.fromAPI(solution, billable)
+	resp.Diagnostics.Append(state.fromAPI(solution, billable)...)
 
 	// Set refreshed state
 	diags = resp.State.Set(ctx, &state)
@@ -351,21 +394,26 @@ func (r *dciResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 
 	// A value the state does not hold yet, as after a create that timed out, is not a change.
 	// A value not known until apply is checked then, when Terraform plans the DCI again.
-	check := func(name string, planned, current attr.Value) {
+	check := func(name string, planned, current attr.Value, why, fix string) {
 		if current.IsNull() || planned.IsUnknown() || planned.Equal(current) {
 			return
 		}
 		resp.Diagnostics.AddAttributeError(
 			path.Root(name),
 			"Changing a DCI is not supported",
-			fmt.Sprintf("Only the name and the cost centre of a DCI can be changed, and the configuration changes %s from %s to %s. The locations and the speed of a DCI cannot be changed, and this version of the provider cannot change the term or the auto-renew setting. Set %s back to %s.", name, current, planned, name, current),
+			fmt.Sprintf("Only the name and the cost centre of a DCI can be changed, and the configuration changes %s from %s to %s. %s Set %s back to %s%s.", name, current, planned, why, name, current, fix),
 		)
 	}
-	check("a_end_location_id", plan.AEndLocationID, state.AEndLocationID)
-	check("b_end_location_id", plan.BEndLocationID, state.BEndLocationID)
-	check("speed", plan.Speed, state.Speed)
-	check("contract_term_months", plan.ContractTermMonths, state.ContractTermMonths)
-	check("auto_renew", plan.AutoRenew, state.AutoRenew)
+	const fixed = "The locations and the speed of a DCI cannot be changed, and this version of the provider cannot change the term or the auto-renew setting."
+	check("a_end_location_id", plan.AEndLocationID, state.AEndLocationID, fixed, "")
+	check("b_end_location_id", plan.BEndLocationID, state.BEndLocationID, fixed, "")
+	check("speed", plan.Speed, state.Speed, fixed, "")
+	check("contract_term_months", plan.ContractTermMonths, state.ContractTermMonths, fixed, "")
+	check("auto_renew", plan.AutoRenew, state.AutoRenew, fixed, "")
+	// A zone left out of the configuration plans as the one in state, so only a zone the configuration names can differ.
+	const zoneFixed, zoneFix = "The diversity zone of a DCI Port cannot be changed after the DCI is ordered.", ", or remove it from the configuration"
+	check("a_end_diversity_zone", plan.AEndDiversityZone, state.AEndDiversityZone, zoneFixed, zoneFix)
+	check("b_end_diversity_zone", plan.BEndDiversityZone, state.BEndDiversityZone, zoneFixed, zoneFix)
 }
 
 // Update changes the name and the cost center of a DCI. ModifyPlan refuses every other change before it gets here.
@@ -421,7 +469,7 @@ func (r *dciResource) Update(ctx context.Context, req resource.UpdateRequest, re
 	// Take from the read only what the plan left unknown: Terraform rejects a result that differs from what it planned,
 	// and the read can differ, as when the VXC is created after the refresh. The next refresh picks up the rest.
 	read := plan
-	read.fromAPI(solution, billable)
+	resp.Diagnostics.Append(read.fromAPI(solution, billable)...)
 	plan.fillUnknown(read)
 
 	// Set state to fully populated data

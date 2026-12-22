@@ -11,6 +11,7 @@ import (
 	mrand "math/rand"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -899,6 +900,16 @@ func findAnyActiveLocationID(t *testing.T) int {
 
 func findVXCPortTestLocations(t *testing.T, count int) []int {
 	t.Helper()
+	return findPortTestLocationsWhere(t, count, "1000 Mbps port capacity", func(loc *megaport.LocationV3) bool {
+		return portLocationHasCapacity(loc, 1000)
+	})
+}
+
+// findPortTestLocationsWhere returns count unclaimed active staging locations for which offers
+// returns true, and claims them until the test ends. It skips the test when there are too few;
+// what describes the requirement in the skip message.
+func findPortTestLocationsWhere(t *testing.T, count int, what string, offers func(*megaport.LocationV3) bool) []int {
+	t.Helper()
 	ctx := t.Context()
 	client, err := getTestClient()
 	if err != nil {
@@ -917,7 +928,7 @@ func findVXCPortTestLocations(t *testing.T, count int) []int {
 		if len(ids) >= count {
 			break
 		}
-		if strings.EqualFold(loc.Status, "active") && portLocationHasCapacity(loc, 1000) && !portClaimedLocations[loc.ID] {
+		if strings.EqualFold(loc.Status, "active") && offers(loc) && !portClaimedLocations[loc.ID] {
 			portClaimedLocations[loc.ID] = true
 			locID := loc.ID
 			t.Cleanup(func() {
@@ -925,12 +936,12 @@ func findVXCPortTestLocations(t *testing.T, count int) []int {
 				defer portClaimedMu.Unlock()
 				delete(portClaimedLocations, locID)
 			})
-			t.Logf("findVXCPortTestLocations: claimed location %d (%s)", loc.ID, loc.Name)
+			t.Logf("findPortTestLocationsWhere: claimed location %d (%s)", loc.ID, loc.Name)
 			ids = append(ids, loc.ID)
 		}
 	}
 	if len(ids) < count {
-		t.Skipf("skipping: found only %d of %d unclaimed ACTIVE locations with 1000 Mbps port capacity", len(ids), count)
+		t.Skipf("skipping: found only %d of %d unclaimed ACTIVE locations with %s", len(ids), count, what)
 		return nil
 	}
 	return ids
@@ -1131,18 +1142,12 @@ func portLocationHasCapacity(loc *megaport.LocationV3, speedMbps int) bool {
 	if loc.DiversityZones == nil {
 		return false
 	}
-	check := func(zone *megaport.LocationV3DiversityZone) bool {
-		if zone == nil {
-			return false
-		}
-		for _, s := range zone.MegaportSpeedMbps {
-			if s == speedMbps {
-				return true
-			}
-		}
-		return false
-	}
-	return check(loc.DiversityZones.Red) || check(loc.DiversityZones.Blue)
+	return portZoneHasCapacity(loc.DiversityZones.Red, speedMbps) || portZoneHasCapacity(loc.DiversityZones.Blue, speedMbps)
+}
+
+// portZoneHasCapacity returns true when zone lists speedMbps in MegaportSpeedMbps.
+func portZoneHasCapacity(zone *megaport.LocationV3DiversityZone, speedMbps int) bool {
+	return zone != nil && slices.Contains(zone.MegaportSpeedMbps, speedMbps)
 }
 
 // mcrLocationHasCapacity returns true when at least one diversity zone at loc

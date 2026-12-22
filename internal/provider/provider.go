@@ -415,14 +415,29 @@ func toResourceTagMap(ctx context.Context, in types.Map) (map[string]string, dia
 // Preserve the known value on an empty read, warning so the drift stays
 // visible; otherwise take the API value.
 func diversityZoneFromAPI(current types.String, apiVal, productUID string, diags *diag.Diagnostics) types.String {
+	return reconcileDiversityZone(current, apiVal, productUID, "diversity_zone", diags.AddWarning)
+}
+
+// diversityZoneFromAPIAt is diversityZoneFromAPI for a resource whose diversity
+// zone attribute is at attr, as a DCI has one for each Port. The warning is
+// raised on that attribute and names it.
+func diversityZoneFromAPIAt(current types.String, apiVal, productUID string, attr path.Path, diags *diag.Diagnostics) types.String {
+	return reconcileDiversityZone(current, apiVal, productUID, attr.String(), func(summary, detail string) {
+		diags.AddAttributeWarning(attr, summary, detail)
+	})
+}
+
+// reconcileDiversityZone holds the rule of diversityZoneFromAPI. attrName is
+// the attribute the warning names, and warn raises the warning.
+func reconcileDiversityZone(current types.String, apiVal, productUID, attrName string, warn func(summary, detail string)) types.String {
 	if apiVal == "" && !current.IsNull() && !current.IsUnknown() {
 		if current.ValueString() != "" {
-			diags.AddWarning(
+			warn(
 				"Diversity zone not reported by API",
 				fmt.Sprintf("The Megaport API reported no diversity zone for %s; keeping %q from state. "+
-					"If this is a correction rather than a transient gap, remove or update diversity_zone in your configuration, "+
+					"If this is a correction rather than a transient gap, remove or update %s in your configuration, "+
 					"then optionally run 'terraform state rm' and 'terraform import' on this resource to reset the stored value.",
-					productUID, current.ValueString()),
+					productUID, current.ValueString(), attrName),
 			)
 		}
 		return current

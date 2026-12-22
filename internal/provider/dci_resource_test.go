@@ -20,6 +20,8 @@ type dciAccValues struct {
 	name       string
 	costCentre *string
 	aEnd, bEnd int
+	aEndZone   string
+	bEndZone   string
 	speed      int
 	term       int
 	autoRenew  bool
@@ -33,6 +35,12 @@ func (v dciAccValues) config() string {
 	}
 	if v.autoRenew {
 		optional += "auto_renew = true\n"
+	}
+	if v.aEndZone != "" {
+		optional += fmt.Sprintf("a_end_diversity_zone = %q\n", v.aEndZone)
+	}
+	if v.bEndZone != "" {
+		optional += fmt.Sprintf("b_end_diversity_zone = %q\n", v.bEndZone)
 	}
 	return providerConfig + fmt.Sprintf(`
 	data "megaport_location" "a_end" {
@@ -51,20 +59,25 @@ func (v dciAccValues) config() string {
 	}`, v.aEnd, v.bEnd, v.name, v.speed, v.term, optional)
 }
 
-// TestAccMegaportDCI_Basic orders a DCI, imports it, changes its name and cost centre,
+// TestAccMegaportDCI_Basic orders a DCI with both Ports in the red diversity zone, imports it,
+// changes its name and cost centre while removing the zones from the configuration, which keeps them,
 // checks that other changes are refused at plan time, and checks that the destroy cancels it.
 func TestAccMegaportDCI_Basic(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
-	locations := findVXCPortTestLocations(t, 2)
+	// Blue must be on offer too, so the API would accept the change of zone that the plan must refuse.
+	locations := findPortTestLocationsWhere(t, 2, "1000 Mbps port capacity in the red and blue diversity zones", func(loc *megaport.LocationV3) bool {
+		return loc.DiversityZones != nil && portZoneHasCapacity(loc.DiversityZones.Red, 1000) && portZoneHasCapacity(loc.DiversityZones.Blue, 1000)
+	})
 	name := RandomTestName()
 	costCentre := RandomTestName()
 	nameNew := RandomTestName()
 	costCentreNew := RandomTestName()
 
-	created := dciAccValues{name: name, costCentre: &costCentre, aEnd: locations[0], bEnd: locations[1], speed: 1000, term: 12}
+	created := dciAccValues{name: name, costCentre: &costCentre, aEnd: locations[0], bEnd: locations[1], speed: 1000, term: 12, aEndZone: "red", bEndZone: "red"}
 	updated := created
 	updated.name, updated.costCentre = nameNew, &costCentreNew
+	updated.aEndZone, updated.bEndZone = "", ""
 
 	// ModifyPlan refuses each of these changes rather than planning a replace.
 	speedChanged := updated
@@ -75,6 +88,8 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 	termChanged.term = 24
 	autoRenewChanged := updated
 	autoRenewChanged.autoRenew = true
+	zoneChanged := updated
+	zoneChanged.bEndZone = "blue"
 	refused := regexp.MustCompile("Changing a DCI is not supported")
 
 	resource.Test(t, resource.TestCase{
@@ -96,7 +111,10 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 					resource.TestCheckResourceAttrSet(dciResourceName, "a_end_port_uid"),
 					resource.TestCheckResourceAttrSet(dciResourceName, "b_end_port_uid"),
 					resource.TestCheckResourceAttrSet(dciResourceName, "vxc_uid"),
+					resource.TestCheckResourceAttr(dciResourceName, "a_end_diversity_zone", "red"),
+					resource.TestCheckResourceAttr(dciResourceName, "b_end_diversity_zone", "red"),
 					checkDCIHolds(name, costCentre),
+					checkDCIPortsInZone("red"),
 				),
 			},
 			{
@@ -110,6 +128,7 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 				ImportStateVerifyIgnore: []string{"provisioning_status"},
 			},
 			// The update sets the state from the plan, so checkDCIHolds reads the API to check the change was made.
+			// The zones left out of the configuration keep the zones the Ports are in.
 			{
 				Config: updated.config(),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
@@ -120,6 +139,8 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(dciResourceName, "name", nameNew),
 					resource.TestCheckResourceAttr(dciResourceName, "cost_centre", costCentreNew),
+					resource.TestCheckResourceAttr(dciResourceName, "a_end_diversity_zone", "red"),
+					resource.TestCheckResourceAttr(dciResourceName, "b_end_diversity_zone", "red"),
 					checkDCIHolds(nameNew, costCentreNew),
 				),
 			},
@@ -137,6 +158,10 @@ func TestAccMegaportDCI_Basic(t *testing.T) {
 			},
 			{
 				Config:      autoRenewChanged.config(),
+				ExpectError: refused,
+			},
+			{
+				Config:      zoneChanged.config(),
 				ExpectError: refused,
 			},
 		},
@@ -198,6 +223,32 @@ func TestAccMegaportDCI_CostCentreRemoval(t *testing.T) {
 			},
 		},
 	})
+}
+
+// checkDCIPortsInZone fails when a Port of the DCI is not in zone. The state takes the zones from the DCI,
+// so the Ports are read to check where they were ordered.
+func checkDCIPortsInZone(zone string) resource.TestCheckFunc {
+	return func(state *terraform.State) error {
+		rs, ok := state.RootModule().Resources[dciResourceName]
+		if !ok {
+			return fmt.Errorf("resource %s not found in state", dciResourceName)
+		}
+		client, err := getTestClient()
+		if err != nil {
+			return err
+		}
+		for _, attr := range []string{"a_end_port_uid", "b_end_port_uid"} {
+			portUID := rs.Primary.Attributes[attr]
+			port, err := client.PortService.GetPort(context.Background(), portUID)
+			if err != nil {
+				return fmt.Errorf("could not read Port %s: %w", portUID, err)
+			}
+			if port.DiversityZone != zone {
+				return fmt.Errorf("Port %s is in the diversity zone %q, want %s", portUID, port.DiversityZone, zone)
+			}
+		}
+		return nil
+	}
 }
 
 // checkDCIHolds fails when the DCI the API reports is not an active DCI with the given name and cost centre,

@@ -3,12 +3,12 @@
 page_title: "megaport_dci Resource - terraform-provider-megaport"
 subcategory: ""
 description: |-
-  Data Centre Interconnect (DCI) Resource for the Megaport Terraform Provider. A DCI is a Port at each of two locations and a VXC between them, ordered, priced and billed as one item. This resource orders a DCI, reads it, changes its name and cost centre, and cancels it on destroy. Canceling a DCI cancels both Ports and the VXC at once. Other changes are not supported yet.
+  Data Centre Interconnect (DCI) Resource for the Megaport Terraform Provider. A DCI is a Port at each of two locations and a VXC between them, ordered, priced and billed as one item. This resource orders a DCI, with an optional diversity zone for each Port, reads it, changes its name and cost centre, and cancels it on destroy. Canceling a DCI cancels both Ports and the VXC at once. Other changes are not supported yet.
 ---
 
 # megaport_dci (Resource)
 
-Data Centre Interconnect (DCI) Resource for the Megaport Terraform Provider. A DCI is a Port at each of two locations and a VXC between them, ordered, priced and billed as one item. This resource orders a DCI, reads it, changes its name and cost centre, and cancels it on destroy. Canceling a DCI cancels both Ports and the VXC at once. Other changes are not supported yet.
+Data Centre Interconnect (DCI) Resource for the Megaport Terraform Provider. A DCI is a Port at each of two locations and a VXC between them, ordered, priced and billed as one item. This resource orders a DCI, with an optional diversity zone for each Port, reads it, changes its name and cost centre, and cancels it on destroy. Canceling a DCI cancels both Ports and the VXC at once. Other changes are not supported yet.
 
 ## Example Usage
 
@@ -17,6 +17,8 @@ resource "megaport_dci" "dci" {
   name                 = "Megaport DCI Example"
   a_end_location_id    = 6
   b_end_location_id    = 3
+  a_end_diversity_zone = "red"
+  b_end_diversity_zone = "blue"
   speed                = 10000
   contract_term_months = 12
   auto_renew           = true
@@ -37,7 +39,9 @@ resource "megaport_dci" "dci" {
 
 ### Optional
 
+- `a_end_diversity_zone` (String) The diversity zone of the A-End Port: `red` or `blue`. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out: an empty string is not accepted. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.
 - `auto_renew` (Boolean) Whether the term renews when it ends. Defaults to false.
+- `b_end_diversity_zone` (String) The diversity zone of the B-End Port: `red` or `blue`. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out: an empty string is not accepted. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.
 - `cost_centre` (String) A customer reference number to be included in billing information and invoices. Also known as the service level reference (SLR) number. To clear it, set it to an empty string: removing the attribute keeps the current value.
 
 ### Read-Only
