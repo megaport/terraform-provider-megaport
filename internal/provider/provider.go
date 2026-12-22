@@ -415,19 +415,27 @@ func toResourceTagMap(ctx context.Context, in types.Map) (map[string]string, dia
 // Preserve the known value on an empty read, warning so the drift stays
 // visible; otherwise take the API value.
 func diversityZoneFromAPI(current types.String, apiVal, productUID string, diags *diag.Diagnostics) types.String {
-	if apiVal == "" && !current.IsNull() && !current.IsUnknown() {
-		if current.ValueString() != "" {
-			diags.AddWarning(
-				"Diversity zone not reported by API",
-				fmt.Sprintf("The Megaport API reported no diversity zone for %s; keeping %q from state. "+
-					"If this is a correction rather than a transient gap, remove or update diversity_zone in your configuration, "+
-					"then optionally run 'terraform state rm' and 'terraform import' on this resource to reset the stored value.",
-					productUID, current.ValueString()),
-			)
-		}
-		return current
+	zone, kept := keepKnownDiversityZone(current, apiVal)
+	if kept {
+		diags.AddWarning(
+			"Diversity zone not reported by API",
+			fmt.Sprintf("The Megaport API reported no diversity zone for %s; keeping %q from state. "+
+				"If this is a correction rather than a transient gap, remove or update diversity_zone in your configuration, "+
+				"then optionally run 'terraform state rm' and 'terraform import' on this resource to reset the stored value.",
+				productUID, current.ValueString()),
+		)
 	}
-	return types.StringValue(apiVal)
+	return zone
+}
+
+// keepKnownDiversityZone holds the rule of diversityZoneFromAPI, and leaves the
+// warning to the caller. It returns the zone to store, and whether that is a
+// known zone kept because the API reported none.
+func keepKnownDiversityZone(current types.String, apiVal string) (types.String, bool) {
+	if apiVal == "" && !current.IsNull() && !current.IsUnknown() {
+		return current, current.ValueString() != ""
+	}
+	return types.StringValue(apiVal), false
 }
 
 // saveCreatedUID saves uid to state so a failed create leaves a tainted

@@ -103,8 +103,8 @@ func (s *dciStub) handler(t *testing.T) http.HandlerFunc {
 				"speedMbps":             10000,
 				"createDate":            "2026-10-21T14:00:00Z",
 				"members": []map[string]any{
-					{"position": 0, "role": "A_END_PORT", "locationId": 143, "provisioningStatus": "CONFIGURED", "serviceName": "test-dci", "serviceType": "MEGAPORT", "serviceUid": "a-end-uid"},
-					{"position": 1, "role": "B_END_PORT", "locationId": 145, "provisioningStatus": "CONFIGURED", "serviceName": "test-dci", "serviceType": "MEGAPORT", "serviceUid": "b-end-uid"},
+					{"position": 0, "role": "A_END_PORT", "locationId": 143, "provisioningStatus": "CONFIGURED", "serviceName": "test-dci", "serviceType": "MEGAPORT", "serviceUid": "a-end-uid", "diversityZone": "red"},
+					{"position": 1, "role": "B_END_PORT", "locationId": 145, "provisioningStatus": "CONFIGURED", "serviceName": "test-dci", "serviceType": "MEGAPORT", "serviceUid": "b-end-uid", "diversityZone": "blue"},
 					{"position": 2, "role": "VXC", "provisioningStatus": "CONFIGURED", "serviceName": "test-dci", "serviceType": "VXC", "serviceUid": "vxc-uid"},
 				},
 			}
@@ -172,6 +172,19 @@ func dciPlan(objType tftypes.Object) tftypes.Value {
 	return tftypes.NewValue(objType, attrs)
 }
 
+// dciPlanWithZones returns the plan of a new DCI with the given diversity zones.
+// A zone is a string, nil for none, or tftypes.UnknownValue.
+func dciPlanWithZones(t *testing.T, objType tftypes.Object, aEnd, bEnd any) tftypes.Value {
+	t.Helper()
+	attrs := map[string]tftypes.Value{}
+	if err := dciPlan(objType).As(&attrs); err != nil {
+		t.Fatal(err)
+	}
+	attrs["a_end_diversity_zone"] = tftypes.NewValue(tftypes.String, aEnd)
+	attrs["b_end_diversity_zone"] = tftypes.NewValue(tftypes.String, bEnd)
+	return tftypes.NewValue(objType, attrs)
+}
+
 // newDCIMockResource returns a DCI resource whose client is mock, with the resource's schema.
 // The mock answers at once, where the SDK waits 30 seconds between checks of a new DCI.
 func newDCIMockResource(t *testing.T, mock *MockSolutionService) (*dciResource, fwresource.SchemaResponse, tftypes.Object) {
@@ -202,8 +215,8 @@ func dciMock() *MockSolutionService {
 			BLocationID:           145,
 			SpeedMbps:             10000,
 			Members: []megaport.SolutionMember{
-				{Role: megaport.SolutionMemberRoleAEndPort, ServiceUID: "a-end-uid", LocationID: 143},
-				{Role: megaport.SolutionMemberRoleBEndPort, ServiceUID: "b-end-uid", LocationID: 145},
+				{Role: megaport.SolutionMemberRoleAEndPort, ServiceUID: "a-end-uid", LocationID: 143, DiversityZone: "red"},
+				{Role: megaport.SolutionMemberRoleBEndPort, ServiceUID: "b-end-uid", LocationID: 145, DiversityZone: "blue"},
 				{Role: megaport.SolutionMemberRoleVXC, ServiceUID: "vxc-uid"},
 			},
 		},
@@ -296,6 +309,14 @@ func TestDCICreateOrdersOneDCI(t *testing.T) {
 	if aEnd["portSpeed"] != float64(10000) || bEnd["portSpeed"] != float64(10000) || vxc["rateLimit"] != float64(10000) {
 		t.Errorf("the speeds are %v, %v and %v, want 10000 for each", aEnd["portSpeed"], bEnd["portSpeed"], vxc["rateLimit"])
 	}
+	// The plan names no zone, so the order carries none and Megaport places the Ports.
+	// TestDCICreateOrdersDiversityZones covers the zones a plan names.
+	for name, port := range map[string]map[string]any{"A-End port": aEnd, "B-End port": bEnd} {
+		config, _ := port["config"].(map[string]any)
+		if zone, sent := config["diversityZone"]; sent {
+			t.Errorf("the %s is ordered in the diversity zone %v, want no zone in the order", name, zone)
+		}
+	}
 	for name, member := range map[string]map[string]any{"A-End port": aEnd, "B-End port": bEnd, "VXC": vxc} {
 		if member["term"] != float64(24) || member["autoRenewTerm"] != true {
 			t.Errorf("the %s is ordered with term %v and autoRenewTerm %v, want 24 and true", name, member["term"], member["autoRenewTerm"])
@@ -340,11 +361,97 @@ func TestDCICreateFillsState(t *testing.T) {
 		"a_end_port_uid":       {got.AEndPortUID.ValueString(), "a-end-uid"},
 		"b_end_port_uid":       {got.BEndPortUID.ValueString(), "b-end-uid"},
 		"vxc_uid":              {got.VXCUID.ValueString(), "vxc-uid"},
+		// The plan names no zone, so the state shows the zone each Port was placed in.
+		"a_end_diversity_zone": {got.AEndDiversityZone.ValueString(), "red"},
+		"b_end_diversity_zone": {got.BEndDiversityZone.ValueString(), "blue"},
 	}
 	for name, v := range want {
 		if v[0] != v[1] {
 			t.Errorf("%s = %v, want %v", name, v[0], v[1])
 		}
+	}
+}
+
+// TestDCICreateOrdersDiversityZones covers a create that names a diversity zone for each Port.
+// Each zone must reach the order for its own Port, and a zone not known until apply must be sent as none.
+func TestDCICreateOrdersDiversityZones(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		aEnd, bEnd         any // the planned zones
+		wantAEnd, wantBEnd string
+	}{
+		"both red":   {aEnd: "red", bEnd: "red", wantAEnd: "red", wantBEnd: "red"},
+		"different":  {aEnd: "blue", bEnd: "red", wantAEnd: "blue", wantBEnd: "red"},
+		"A-End only": {aEnd: "red", bEnd: tftypes.UnknownValue, wantAEnd: "red"},
+		"B-End only": {aEnd: tftypes.UnknownValue, bEnd: "blue", wantBEnd: "blue"},
+		"neither":    {aEnd: tftypes.UnknownValue, bEnd: tftypes.UnknownValue},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The mock reads back the zones that were ordered, and red where Megaport placed the Port.
+			mock := dciMock()
+			readBack := func(ordered string) string {
+				if ordered == "" {
+					return "red"
+				}
+				return ordered
+			}
+			mock.GetSolutionResult.Members[0].DiversityZone = readBack(tc.wantAEnd)
+			mock.GetSolutionResult.Members[1].DiversityZone = readBack(tc.wantBEnd)
+			r, schemaResp, objType := newDCIMockResource(t, mock)
+			raw := dciPlanWithZones(t, objType, tc.aEnd, tc.bEnd)
+
+			resp := fwresource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(objType, nil)}}
+			r.Create(t.Context(), fwresource.CreateRequest{Plan: tfsdk.Plan{Schema: schemaResp.Schema, Raw: raw}}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("Create errors: %v", resp.Diagnostics.Errors())
+			}
+
+			req := mock.CapturedBuyDCIRequest
+			if req.AEndDiversityZone != tc.wantAEnd || req.BEndDiversityZone != tc.wantBEnd {
+				t.Errorf("the order names the zones %q and %q, want %q and %q", req.AEndDiversityZone, req.BEndDiversityZone, tc.wantAEnd, tc.wantBEnd)
+			}
+			got := dciModel(t, resp.State)
+			if got.AEndDiversityZone.ValueString() != readBack(tc.wantAEnd) || got.BEndDiversityZone.ValueString() != readBack(tc.wantBEnd) {
+				t.Errorf("state zones = %s and %s, want %q and %q", got.AEndDiversityZone, got.BEndDiversityZone, readBack(tc.wantAEnd), readBack(tc.wantBEnd))
+			}
+		})
+	}
+}
+
+// TestDCICreateKeepsPlannedZone covers a create whose read back reports no zone for a Port ordered in one.
+// The planned zone must reach state, or Terraform fails the apply as inconsistent with the plan,
+// and the warning must not tell the customer to update a zone that cannot be changed.
+func TestDCICreateKeepsPlannedZone(t *testing.T) {
+	t.Parallel()
+
+	mock := dciMock()
+	mock.GetSolutionResult.Members[0].DiversityZone = ""
+	r, schemaResp, objType := newDCIMockResource(t, mock)
+	raw := dciPlanWithZones(t, objType, "red", "blue")
+
+	resp := fwresource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(objType, nil)}}
+	r.Create(t.Context(), fwresource.CreateRequest{Plan: tfsdk.Plan{Schema: schemaResp.Schema, Raw: raw}}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Create errors: %v", resp.Diagnostics.Errors())
+	}
+
+	if got := dciModel(t, resp.State).AEndDiversityZone; got.ValueString() != "red" {
+		t.Errorf("a_end_diversity_zone = %s, want the planned red", got)
+	}
+	warnings := resp.Diagnostics.Warnings()
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want one", warnings)
+	}
+	if w, ok := warnings[0].(diag.DiagnosticWithPath); !ok || !w.Path().Equal(path.Root("a_end_diversity_zone")) {
+		t.Errorf("the warning is not on a_end_diversity_zone: %v", warnings[0])
+	}
+	detail := warnings[0].Detail()
+	if !strings.Contains(detail, "planned or in state") || !strings.Contains(detail, "remove a_end_diversity_zone") || strings.Contains(detail, "update") {
+		t.Errorf("warning detail = %q, want it to cover a planned zone and to offer only the removal", detail)
 	}
 }
 
@@ -356,8 +463,17 @@ func TestDCICreateFailures(t *testing.T) {
 	cases := map[string]struct {
 		fail    func(*MockSolutionService)
 		summary string
+		detail  string
 		ordered bool
 	}{
+		// The API refuses the whole order when a location does not offer a zone, and the customer must see why.
+		"zone not offered": {
+			fail: func(m *MockSolutionService) {
+				m.BuyDCIResult, m.BuyDCIErr = nil, dciAPIError(http.StatusBadRequest, "Diversity zone [red] is not available at the location")
+			},
+			summary: "Error buying DCI",
+			detail:  "Diversity zone [red] is not available at the location",
+		},
 		"buy fails": {
 			fail:    func(m *MockSolutionService) { m.BuyDCIResult, m.BuyDCIErr = nil, errors.New("the mock fails the buy") },
 			summary: "Error buying DCI",
@@ -389,6 +505,9 @@ func TestDCICreateFailures(t *testing.T) {
 			}, &resp)
 
 			requireOneError(t, resp.Diagnostics, tc.summary)
+			if detail := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(detail, tc.detail) {
+				t.Errorf("error detail = %q, want it to contain %q", detail, tc.detail)
+			}
 			if !tc.ordered {
 				if !resp.State.Raw.IsNull() {
 					t.Fatal("Create saved state for a DCI that was not ordered")
@@ -448,10 +567,81 @@ func TestDCIReadFillsState(t *testing.T) {
 		"a_end_port_uid":       {got.AEndPortUID.ValueString(), "a-end-uid"},
 		"b_end_port_uid":       {got.BEndPortUID.ValueString(), "b-end-uid"},
 		"vxc_uid":              {got.VXCUID.ValueString(), "vxc-uid"},
+		"a_end_diversity_zone": {got.AEndDiversityZone.ValueString(), "red"},
+		"b_end_diversity_zone": {got.BEndDiversityZone.ValueString(), "blue"},
 	}
 	for name, v := range want {
 		if v[0] != v[1] {
 			t.Errorf("%s = %v, want %v", name, v[0], v[1])
+		}
+	}
+}
+
+// TestDCIReadDiversityZone covers the zone a read leaves in state for the Port at each end:
+// the end takes its own Port's zone, and a known zone the API stops reporting is kept, with a warning on that attribute.
+// The other end must keep its own Port's zone and raise no warning.
+// TestDiversityZoneFromAPI covers the other cases of the shared rule.
+func TestDCIReadDiversityZone(t *testing.T) {
+	t.Parallel()
+
+	// The mock reports the A-End Port in red and the B-End Port in blue.
+	ends := map[string]struct {
+		attr, otherAttr, otherZone string
+		member                     int
+	}{
+		"A-End": {attr: "a_end_diversity_zone", member: 0, otherAttr: "b_end_diversity_zone", otherZone: "blue"},
+		"B-End": {attr: "b_end_diversity_zone", member: 1, otherAttr: "a_end_diversity_zone", otherZone: "red"},
+	}
+	cases := map[string]struct {
+		state    any // the zone in state before the read, nil for none
+		apiZone  string
+		want     string
+		wantWarn bool
+	}{
+		"imported takes the zone":                {apiZone: "blue", want: "blue"},
+		"zone not reported keeps the known zone": {state: "red", want: "red", wantWarn: true},
+	}
+	zoneOf := func(m dciResourceModel, attr string) types.String {
+		if attr == "a_end_diversity_zone" {
+			return m.AEndDiversityZone
+		}
+		return m.BEndDiversityZone
+	}
+	for endName, end := range ends {
+		for name, tc := range cases {
+			t.Run(endName+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				mock := dciMock()
+				mock.GetSolutionResult.Members[end.member].DiversityZone = tc.apiZone
+				r, schemaResp, objType := newDCIMockResource(t, mock)
+				state := tfsdk.State{Schema: schemaResp.Schema, Raw: dciLiveValue(objType, map[string]tftypes.Value{
+					end.attr: tftypes.NewValue(tftypes.String, tc.state),
+				})}
+
+				resp := fwresource.ReadResponse{State: state}
+				r.Read(t.Context(), fwresource.ReadRequest{State: state}, &resp)
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("Read errors: %v", resp.Diagnostics.Errors())
+				}
+
+				got := dciModel(t, resp.State)
+				if zone := zoneOf(got, end.attr); zone.IsNull() || zone.ValueString() != tc.want {
+					t.Errorf("%s = %s, want %q", end.attr, zone, tc.want)
+				}
+				if zone := zoneOf(got, end.otherAttr); zone.ValueString() != end.otherZone {
+					t.Errorf("%s = %s, want its own Port's %s", end.otherAttr, zone, end.otherZone)
+				}
+				warnings := resp.Diagnostics.Warnings()
+				if warned := len(warnings) == 1; warned != tc.wantWarn || len(warnings) > 1 {
+					t.Fatalf("warnings = %v, want one warning: %v", warnings, tc.wantWarn)
+				}
+				if tc.wantWarn {
+					if w, ok := warnings[0].(diag.DiagnosticWithPath); !ok || !w.Path().Equal(path.Root(end.attr)) {
+						t.Errorf("the warning is not on %s: %v", end.attr, warnings[0])
+					}
+				}
+			})
 		}
 	}
 }
@@ -640,6 +830,8 @@ func dciLiveValue(objType tftypes.Object, changes map[string]tftypes.Value) tfty
 	attrs["a_end_port_uid"] = tftypes.NewValue(tftypes.String, "a-end-uid")
 	attrs["b_end_port_uid"] = tftypes.NewValue(tftypes.String, "b-end-uid")
 	attrs["vxc_uid"] = tftypes.NewValue(tftypes.String, "vxc-uid")
+	attrs["a_end_diversity_zone"] = tftypes.NewValue(tftypes.String, "red")
+	attrs["b_end_diversity_zone"] = tftypes.NewValue(tftypes.String, "blue")
 	maps.Copy(attrs, changes)
 	return tftypes.NewValue(objType, attrs)
 }
@@ -765,6 +957,9 @@ func TestDCIPlanRejectsOtherChanges(t *testing.T) {
 		"speed":                tftypes.NewValue(tftypes.Number, 1000),
 		"contract_term_months": tftypes.NewValue(tftypes.Number, 36),
 		"auto_renew":           tftypes.NewValue(tftypes.Bool, false),
+		// The live DCI has its A-End Port in red and its B-End Port in blue.
+		"a_end_diversity_zone": tftypes.NewValue(tftypes.String, "blue"),
+		"b_end_diversity_zone": tftypes.NewValue(tftypes.String, "red"),
 	}
 	for attr, value := range cases {
 		t.Run(attr, func(t *testing.T) {
@@ -775,10 +970,33 @@ func TestDCIPlanRejectsOtherChanges(t *testing.T) {
 				"name": tftypes.NewValue(tftypes.String, "new-name"),
 			}))
 			requireOneError(t, resp.Diagnostics, "Changing a DCI is not supported")
-			if detail := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(detail, attr) {
+			detail := resp.Diagnostics.Errors()[0].Detail()
+			if !strings.Contains(detail, attr) {
 				t.Errorf("error detail = %q, want it to name %s", detail, attr)
 			}
+			if !strings.Contains(detail, "Set "+attr+" back to ") {
+				t.Errorf("error detail = %q, want it to say to set %s back", detail, attr)
+			}
+			if isZone := strings.HasSuffix(attr, "_diversity_zone"); isZone != strings.Contains(detail, "cannot be changed after the DCI is ordered") {
+				t.Errorf("error detail = %q, want it to say the zone is fixed at the order only for a zone", detail)
+			}
 		})
+	}
+}
+
+// TestDCIPlanRejectsZoneWhereNoneExists covers a zone added for a Port at a location without diversity zones.
+// The zone in state is empty, which the configuration cannot name, so the error must only offer the removal.
+func TestDCIPlanRejectsZoneWhereNoneExists(t *testing.T) {
+	t.Parallel()
+
+	resp := runDCIModifyPlan(t,
+		dciLive(map[string]tftypes.Value{"a_end_diversity_zone": tftypes.NewValue(tftypes.String, "")}),
+		dciLive(map[string]tftypes.Value{"a_end_diversity_zone": tftypes.NewValue(tftypes.String, "red")}),
+	)
+	requireOneError(t, resp.Diagnostics, "Changing a DCI is not supported")
+	detail := resp.Diagnostics.Errors()[0].Detail()
+	if !strings.Contains(detail, "remove a_end_diversity_zone from the configuration") || strings.Contains(detail, "back to") {
+		t.Errorf("error detail = %q, want it to offer only the removal", detail)
 	}
 }
 
@@ -806,6 +1024,17 @@ func TestDCIPlanAllowsOtherPlans(t *testing.T) {
 		"speed not known until apply": {
 			state: dciLive(nil),
 			plan:  dciLive(map[string]tftypes.Value{"speed": tftypes.NewValue(tftypes.Number, tftypes.UnknownValue)}),
+		},
+		// A state written before the provider had the zones holds none, so the plan does not know them.
+		"state without zones": {
+			state: dciLive(map[string]tftypes.Value{
+				"a_end_diversity_zone": tftypes.NewValue(tftypes.String, nil),
+				"b_end_diversity_zone": tftypes.NewValue(tftypes.String, nil),
+			}),
+			plan: dciLive(map[string]tftypes.Value{
+				"a_end_diversity_zone": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+				"b_end_diversity_zone": tftypes.NewValue(tftypes.String, "red"),
+			}),
 		},
 	}
 	for name, tc := range cases {
@@ -946,6 +1175,9 @@ func TestDCIUpdateFillsUnknownUIDs(t *testing.T) {
 			"a_end_port_uid": tftypes.NewValue(tftypes.String, v),
 			"b_end_port_uid": tftypes.NewValue(tftypes.String, v),
 			"vxc_uid":        tftypes.NewValue(tftypes.String, v),
+			// A state written before the provider had the zones does not hold them either.
+			"a_end_diversity_zone": tftypes.NewValue(tftypes.String, v),
+			"b_end_diversity_zone": tftypes.NewValue(tftypes.String, v),
 		}
 	}
 	state := tfsdk.State{Schema: schemaResp.Schema, Raw: dciLiveValue(objType, uids(nil))}
@@ -962,6 +1194,107 @@ func TestDCIUpdateFillsUnknownUIDs(t *testing.T) {
 	model := dciModel(t, resp.State)
 	if model.AEndPortUID.ValueString() != "a-end-uid" || model.BEndPortUID.ValueString() != "b-end-uid" || model.VXCUID.ValueString() != "vxc-uid" {
 		t.Errorf("state UIDs = %s, %s and %s, want the ones read back", model.AEndPortUID, model.BEndPortUID, model.VXCUID)
+	}
+	if model.AEndDiversityZone.ValueString() != "red" || model.BEndDiversityZone.ValueString() != "blue" {
+		t.Errorf("state zones = %s and %s, want the ones read back", model.AEndDiversityZone, model.BEndDiversityZone)
+	}
+}
+
+// TestDCIZonesRemovedFromConfig covers the zones removed from the configuration of a live DCI, along with a change of name.
+// The plan then holds the zones in state, which TestDCIZonePlanFromState covers.
+// That plan must pass, and the update must keep both zones and send only the change of name.
+func TestDCIZonesRemovedFromConfig(t *testing.T) {
+	t.Parallel()
+
+	changes := map[string]tftypes.Value{"name": tftypes.NewValue(tftypes.String, "new-name")}
+	if resp := runDCIModifyPlan(t, dciLive(nil), dciLive(changes)); resp.Diagnostics.HasError() {
+		t.Fatalf("ModifyPlan errors: %v", resp.Diagnostics.Errors())
+	}
+
+	mock := dciMock()
+	resp := runDCIUpdate(t, mock, changes)
+	if len(resp.Diagnostics) != 0 {
+		t.Fatalf("Update diagnostics: %v", resp.Diagnostics)
+	}
+	if len(mock.CapturedUpdateSolutionRequests) != 1 {
+		t.Errorf("Update sent %d updates, want one", len(mock.CapturedUpdateSolutionRequests))
+	}
+	model := dciModel(t, resp.State)
+	if model.AEndDiversityZone.ValueString() != "red" || model.BEndDiversityZone.ValueString() != "blue" {
+		t.Errorf("state zones = %s and %s, want red and blue kept", model.AEndDiversityZone, model.BEndDiversityZone)
+	}
+	if got := model.Name.ValueString(); got != "new-name" {
+		t.Errorf("state name = %q, want new-name", got)
+	}
+}
+
+// TestDCIZonePlanFromState covers the zone the plan takes when the configuration names none.
+// A zone in state is kept, an empty one too. A state written before the provider had the zones holds null,
+// and the plan must stay unknown then, so that the update fills the zone from the read.
+func TestDCIZonePlanFromState(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct{ state, want types.String }{
+		"zone in state":       {state: types.StringValue("red"), want: types.StringValue("red")},
+		"empty zone in state": {state: types.StringValue(""), want: types.StringValue("")},
+		"no zone in state":    {state: types.StringNull(), want: types.StringUnknown()},
+	}
+	_, schemaResp, objType := newDCIMockResource(t, dciMock())
+	for _, attr := range []string{"a_end_diversity_zone", "b_end_diversity_zone"} {
+		a, ok := schemaResp.Schema.Attributes[attr].(schema.StringAttribute)
+		if !ok {
+			t.Fatalf("%s is not a string attribute", attr)
+		}
+		for name, tc := range cases {
+			t.Run(attr+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				req := planmodifier.StringRequest{
+					Path:        path.Root(attr),
+					ConfigValue: types.StringNull(),
+					PlanValue:   types.StringUnknown(),
+					StateValue:  tc.state,
+					State:       tfsdk.State{Schema: schemaResp.Schema, Raw: dciLiveValue(objType, nil)},
+				}
+				resp := planmodifier.StringResponse{PlanValue: req.PlanValue}
+				for _, m := range a.PlanModifiers {
+					m.PlanModifyString(t.Context(), req, &resp)
+				}
+				if !resp.PlanValue.Equal(tc.want) {
+					t.Errorf("planned zone = %s, want %s", resp.PlanValue, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// dciStringValueIsRefused reports whether the validators of the string attribute attr refuse value.
+func dciStringValueIsRefused(t *testing.T, attr, value string) bool {
+	t.Helper()
+	_, schemaResp, _ := newDCIMockResource(t, dciMock())
+	a, ok := schemaResp.Schema.Attributes[attr].(schema.StringAttribute)
+	if !ok {
+		t.Fatalf("%s is not a string attribute", attr)
+	}
+	req := validator.StringRequest{Path: path.Root(attr), ConfigValue: types.StringValue(value)}
+	resp := validator.StringResponse{}
+	for _, v := range a.Validators {
+		v.ValidateString(t.Context(), req, &resp)
+	}
+	return resp.Diagnostics.HasError()
+}
+
+// TestDCIDiversityZoneValues covers the zones the configuration may name. The API takes a zone it does not know
+// as no zone and reads zones back in lowercase, so any other value would order a DCI that then differs from its plan.
+func TestDCIDiversityZoneValues(t *testing.T) {
+	t.Parallel()
+
+	for _, attr := range []string{"a_end_diversity_zone", "b_end_diversity_zone"} {
+		for value, wantErr := range map[string]bool{"red": false, "blue": false, "green": true, "RED": true, "none": true, "": true} {
+			if got := dciStringValueIsRefused(t, attr, value); got != wantErr {
+				t.Errorf("%s %q: error = %v, want %v", attr, value, got, wantErr)
+			}
+		}
 	}
 }
 
@@ -998,19 +1331,9 @@ func TestDCICostCentreRemovedFromConfigKeepsValue(t *testing.T) {
 func TestDCICostCentreIsNotBlank(t *testing.T) {
 	t.Parallel()
 
-	_, schemaResp, _ := newDCIMockResource(t, dciMock())
-	costCentre, ok := schemaResp.Schema.Attributes["cost_centre"].(schema.StringAttribute)
-	if !ok {
-		t.Fatal("cost_centre is not a string attribute")
-	}
 	for value, wantErr := range map[string]bool{"SL-001": false, " SL 001 ": false, "": false, " ": true, "\t\n": true} {
-		req := validator.StringRequest{Path: path.Root("cost_centre"), ConfigValue: types.StringValue(value)}
-		resp := validator.StringResponse{}
-		for _, v := range costCentre.Validators {
-			v.ValidateString(t.Context(), req, &resp)
-		}
-		if resp.Diagnostics.HasError() != wantErr {
-			t.Errorf("cost centre %q: error = %v, want %v", value, resp.Diagnostics.HasError(), wantErr)
+		if got := dciStringValueIsRefused(t, "cost_centre", value); got != wantErr {
+			t.Errorf("cost centre %q: error = %v, want %v", value, got, wantErr)
 		}
 	}
 }
@@ -1019,19 +1342,9 @@ func TestDCICostCentreIsNotBlank(t *testing.T) {
 func TestDCINameIsRequired(t *testing.T) {
 	t.Parallel()
 
-	_, schemaResp, _ := newDCIMockResource(t, dciMock())
-	name, ok := schemaResp.Schema.Attributes["name"].(schema.StringAttribute)
-	if !ok {
-		t.Fatal("name is not a string attribute")
-	}
 	for value, wantErr := range map[string]bool{"a": false, " a ": false, "": true, " ": true, "\t\n": true} {
-		req := validator.StringRequest{Path: path.Root("name"), ConfigValue: types.StringValue(value)}
-		resp := validator.StringResponse{}
-		for _, v := range name.Validators {
-			v.ValidateString(t.Context(), req, &resp)
-		}
-		if resp.Diagnostics.HasError() != wantErr {
-			t.Errorf("name %q: error = %v, want %v", value, resp.Diagnostics.HasError(), wantErr)
+		if got := dciStringValueIsRefused(t, "name", value); got != wantErr {
+			t.Errorf("name %q: error = %v, want %v", value, got, wantErr)
 		}
 	}
 }
@@ -1075,19 +1388,9 @@ func TestDCIUpdateKeepsPlannedValues(t *testing.T) {
 func TestDCICostCentreLength(t *testing.T) {
 	t.Parallel()
 
-	_, schemaResp, _ := newDCIMockResource(t, dciMock())
-	costCentre, ok := schemaResp.Schema.Attributes["cost_centre"].(schema.StringAttribute)
-	if !ok {
-		t.Fatal("cost_centre is not a string attribute")
-	}
 	for length, wantErr := range map[int]bool{255: false, 256: true} {
-		req := validator.StringRequest{Path: path.Root("cost_centre"), ConfigValue: types.StringValue(strings.Repeat("a", length))}
-		resp := validator.StringResponse{}
-		for _, v := range costCentre.Validators {
-			v.ValidateString(t.Context(), req, &resp)
-		}
-		if resp.Diagnostics.HasError() != wantErr {
-			t.Errorf("a cost centre of %d characters: error = %v, want %v", length, resp.Diagnostics.HasError(), wantErr)
+		if got := dciStringValueIsRefused(t, "cost_centre", strings.Repeat("a", length)); got != wantErr {
+			t.Errorf("a cost centre of %d characters: error = %v, want %v", length, got, wantErr)
 		}
 	}
 }
