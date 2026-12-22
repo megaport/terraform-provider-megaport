@@ -119,23 +119,39 @@ func dciLocationID(s *megaport.Solution, locationID int, portRole string) int {
 }
 
 // dciPortZone returns the diversity zone of the Port at one end of a DCI, for the attribute named attrName.
-// A zone the API stops reporting is kept, as for the other resources: taking the empty value
+// A zone the API does not report is kept, as for the other resources: taking the empty value
 // would make the plan refuse the zone that is still in the configuration.
+// The warning differs from theirs: the zone of a DCI Port cannot be updated,
+// and the zone kept is the planned one when Create reads the DCI back.
 func dciPortZone(current types.String, s *megaport.Solution, portRole, attrName string, diags *diag.Diagnostics) types.String {
-	return diversityZoneFromAPIAt(current, dciMember(s, portRole).DiversityZone, s.UID, path.Root(attrName), diags)
+	zone, kept := keepKnownDiversityZone(current, dciMember(s, portRole).DiversityZone)
+	if kept {
+		diags.AddAttributeWarning(
+			path.Root(attrName),
+			"Diversity zone not reported by API",
+			fmt.Sprintf("The Megaport API reported no diversity zone for %s of DCI %s; keeping %q, the value already planned or in state. "+
+				"The zone of a DCI Port cannot be changed after the DCI is ordered, so this is most likely a gap in what the API reports. "+
+				"If the Port is in fact not in that zone, remove %s from your configuration, "+
+				"then run 'terraform state rm' and 'terraform import' on this resource to reset the stored value.",
+				attrName, s.UID, zone.ValueString(), attrName),
+		)
+	}
+	return zone
 }
 
 // dciDiversityZoneAttribute returns the schema of the diversity zone of the Port at one end of a DCI.
 func dciDiversityZoneAttribute(end string) schema.StringAttribute {
 	return schema.StringAttribute{
-		Description: "The diversity zone of the " + end + " Port: `red` or `blue`. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out: an empty string is not accepted. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.",
+		Description: "The diversity zone of the " + end + " Port: `red` or `blue`. An empty string is not accepted. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.",
 		Optional:    true,
 		Computed:    true,
 		// The API takes a value it does not know as no zone, and reads back the zone in lowercase,
 		// so any other value would order the DCI and then differ from what is read back.
 		Validators: []validator.String{stringvalidator.OneOf("red", "blue")},
+		// A state written before the provider had the zones holds null for them. UseStateForUnknown would plan
+		// that null, and the update would keep it. Left unknown, the update fills the zone from the read.
 		PlanModifiers: []planmodifier.String{
-			stringplanmodifier.UseStateForUnknown(),
+			stringplanmodifier.UseNonNullStateForUnknown(),
 		},
 	}
 }
@@ -394,14 +410,18 @@ func (r *dciResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 
 	// A value the state does not hold yet, as after a create that timed out, is not a change.
 	// A value not known until apply is checked then, when Terraform plans the DCI again.
+	// fix says how to undo the change, when setting the value back is not the whole answer.
 	check := func(name string, planned, current attr.Value, why, fix string) {
 		if current.IsNull() || planned.IsUnknown() || planned.Equal(current) {
 			return
 		}
+		if fix == "" {
+			fix = fmt.Sprintf("Set %s back to %s.", name, current)
+		}
 		resp.Diagnostics.AddAttributeError(
 			path.Root(name),
 			"Changing a DCI is not supported",
-			fmt.Sprintf("Only the name and the cost centre of a DCI can be changed, and the configuration changes %s from %s to %s. %s Set %s back to %s%s.", name, current, planned, why, name, current, fix),
+			fmt.Sprintf("Only the name and the cost centre of a DCI can be changed, and the configuration changes %s from %s to %s. %s %s", name, current, planned, why, fix),
 		)
 	}
 	const fixed = "The locations and the speed of a DCI cannot be changed, and this version of the provider cannot change the term or the auto-renew setting."
@@ -411,9 +431,16 @@ func (r *dciResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 	check("contract_term_months", plan.ContractTermMonths, state.ContractTermMonths, fixed, "")
 	check("auto_renew", plan.AutoRenew, state.AutoRenew, fixed, "")
 	// A zone left out of the configuration plans as the one in state, so only a zone the configuration names can differ.
-	const zoneFixed, zoneFix = "The diversity zone of a DCI Port cannot be changed after the DCI is ordered.", ", or remove it from the configuration"
-	check("a_end_diversity_zone", plan.AEndDiversityZone, state.AEndDiversityZone, zoneFixed, zoneFix)
-	check("b_end_diversity_zone", plan.BEndDiversityZone, state.BEndDiversityZone, zoneFixed, zoneFix)
+	// A Port at a location without diversity zones has an empty zone, which the configuration cannot name.
+	const zoneFixed = "The diversity zone of a DCI Port cannot be changed after the DCI is ordered."
+	zoneFix := func(name string, current types.String) string {
+		if current.ValueString() == "" {
+			return fmt.Sprintf("This Port is in no diversity zone, so remove %s from the configuration.", name)
+		}
+		return fmt.Sprintf("Set %s back to %s, or remove it from the configuration.", name, current)
+	}
+	check("a_end_diversity_zone", plan.AEndDiversityZone, state.AEndDiversityZone, zoneFixed, zoneFix("a_end_diversity_zone", state.AEndDiversityZone))
+	check("b_end_diversity_zone", plan.BEndDiversityZone, state.BEndDiversityZone, zoneFixed, zoneFix("b_end_diversity_zone", state.BEndDiversityZone))
 }
 
 // Update changes the name and the cost center of a DCI. ModifyPlan refuses every other change before it gets here.

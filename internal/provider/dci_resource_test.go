@@ -65,9 +65,10 @@ func (v dciAccValues) config() string {
 func TestAccMegaportDCI_Basic(t *testing.T) {
 	t.Parallel()
 	defer acquireAccTestSlot(t)()
-	// Blue must be on offer too, so the API would accept the change of zone that the plan must refuse.
-	locations := findPortTestLocationsWhere(t, 2, "1000 Mbps port capacity in the red and blue diversity zones", func(loc *megaport.LocationV3) bool {
-		return loc.DiversityZones != nil && portZoneHasCapacity(loc.DiversityZones.Red, 1000) && portZoneHasCapacity(loc.DiversityZones.Blue, 1000)
+	// The Ports are ordered in red, so both locations must offer it. The change to blue is refused at plan time,
+	// before the API is called, so blue need not be on offer.
+	locations := findPortTestLocationsWhere(t, 2, "1000 Mbps port capacity in the red diversity zone", func(loc *megaport.LocationV3) bool {
+		return loc.DiversityZones != nil && portZoneHasCapacity(loc.DiversityZones.Red, 1000)
 	})
 	name := RandomTestName()
 	costCentre := RandomTestName()

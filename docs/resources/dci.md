@@ -39,9 +39,9 @@ resource "megaport_dci" "dci" {
 
 ### Optional
 
-- `a_end_diversity_zone` (String) The diversity zone of the A-End Port: `red` or `blue`. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out: an empty string is not accepted. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.
+- `a_end_diversity_zone` (String) The diversity zone of the A-End Port: `red` or `blue`. An empty string is not accepted. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.
 - `auto_renew` (Boolean) Whether the term renews when it ends. Defaults to false.
-- `b_end_diversity_zone` (String) The diversity zone of the B-End Port: `red` or `blue`. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out: an empty string is not accepted. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.
+- `b_end_diversity_zone` (String) The diversity zone of the B-End Port: `red` or `blue`. An empty string is not accepted. The location must offer the zone at the speed of the DCI. To let Megaport choose the zone automatically, leave the attribute out. The attribute then shows the zone the Port was placed in, or an empty string at a location without diversity zones. The zone cannot be changed after the DCI is ordered.
 - `cost_centre` (String) A customer reference number to be included in billing information and invoices. Also known as the service level reference (SLR) number. To clear it, set it to an empty string: removing the attribute keeps the current value.
 
 ### Read-Only
