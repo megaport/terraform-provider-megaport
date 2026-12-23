@@ -327,6 +327,8 @@ resource "megaport_vxc" "service_key_vxc" {
 - `provisioning_status` (String) The provisioning status of the VXC. This field represents the current state (e.g., CONFIGURED, LIVE, DECOMMISSIONED) and may transition through multiple states during the VXC lifecycle. A VXC order that requires approval (for example, a connection to another organization's Port) is created in a pending-approval state. The provider waits for wait_time. If the order is still pending, the apply completes with a warning, and the status advances once the order is approved. During import, this field will populate from the API and may show as changing from unknown to its actual value on first apply - this is expected behavior.
 - `secondary_name` (String) The secondary name of the product.
 - `service_id` (Number) The service ID of the VXC.
+- `solution_type` (String) The type of the Solution this VXC belongs to, such as DCI, or null when it belongs to none.
+- `solution_uid` (String) The UID of the Solution, such as a DCI, this VXC belongs to, or null when it belongs to none. A Solution is managed as a whole, with the megaport_dci resource for a DCI: a plan that changes or deletes this VXC fails while it belongs to one that is not cancelled. The plan does not catch a replacement forced with -replace, a taint or replace_triggered_by: Megaport refuses that one during the apply.
 - `usage_algorithm` (String) The usage algorithm of the product.
 
 <a id="nestedatt--a_end"></a>

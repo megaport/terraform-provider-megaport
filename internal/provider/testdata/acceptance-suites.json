@@ -2,7 +2,8 @@
   "suites": {
     "dci": [
       "TestAccMegaportDCI_Basic",
-      "TestAccMegaportDCI_CostCentreRemoval"
+      "TestAccMegaportDCI_CostCentreRemoval",
+      "TestAccMegaportDCI_MemberRefused"
     ],
     "ip-address": [
       "TestAccMegaportIPAddress_Basic",
