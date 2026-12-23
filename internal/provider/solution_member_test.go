@@ -8,6 +8,7 @@ import (
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	megaport "github.com/megaport/megaportgo"
 )
@@ -48,6 +49,7 @@ type solutionPlanCase struct {
 	create     bool
 	destroy    bool
 	change     bool
+	status     string
 	wantError  bool
 }
 
@@ -55,6 +57,10 @@ var solutionPlanCases = []solutionPlanCase{
 	{name: "DCI member unchanged", solution: "DCI"},
 	{name: "DCI member changed", solution: "DCI", change: true, wantError: true},
 	{name: "DCI member destroyed", solution: "DCI", destroy: true, wantError: true},
+	{name: "cancelled member changed", solution: "DCI", status: "CANCELLED", change: true},
+	{name: "cancelled member destroyed", solution: "DCI", status: "CANCELLED", destroy: true},
+	{name: "member cancelled with its parent destroyed", solution: "DCI", status: "CANCELLED_PARENT", destroy: true},
+	{name: "live member destroyed", solution: "DCI", status: "LIVE", destroy: true, wantError: true},
 	{name: "DIA member changed", solution: "DIA", change: true, wantError: true},
 	{name: "DIA member destroyed", solution: "DIA", destroy: true, wantError: true},
 	{name: "unknown solution_uid changed", unknownUID: true, change: true},
@@ -93,6 +99,9 @@ func checkSolutionPlanError(t *testing.T, tc solutionPlanCase, kind string, resp
 	if !strings.Contains(e.Detail(), wantAction) {
 		t.Errorf("expected the error to mention %q, got %q", wantAction, e.Detail())
 	}
+	if hint := strings.Contains(e.Detail(), "-target"); hint != (solution == "DCI" && !tc.destroy) {
+		t.Errorf("expected the -target hint only for a change to a DCI member, got %q", e.Detail())
+	}
 	if dci := strings.Contains(e.Detail(), "megaport_dci"); dci != (solution == "DCI") {
 		t.Errorf("expected the error to mention megaport_dci only for a DCI, got %q", e.Detail())
 	}
@@ -124,6 +133,9 @@ func TestPortModifyPlan_SolutionMember(t *testing.T) {
 		} else if tc.solution != "" {
 			attrs["solution_uid"] = tftypes.NewValue(tftypes.String, testSolutionUID)
 			attrs["solution_type"] = tftypes.NewValue(tftypes.String, tc.solution)
+		}
+		if tc.status != "" {
+			attrs["provisioning_status"] = tftypes.NewValue(tftypes.String, tc.status)
 		}
 		return tftypes.NewValue(objType, attrs)
 	}
@@ -168,6 +180,9 @@ func TestVXCModifyPlan_SolutionMember(t *testing.T) {
 			set["solution_uid"] = tftypes.NewValue(tftypes.String, testSolutionUID)
 			set["solution_type"] = tftypes.NewValue(tftypes.String, tc.solution)
 		}
+		if tc.status != "" {
+			set["provisioning_status"] = tftypes.NewValue(tftypes.String, tc.status)
+		}
 		return b.with(t, b.liveVXC(t, vxcEndSpec{}, bEndAt(200, nil), nil, ""), set)
 	}
 
@@ -192,5 +207,108 @@ func TestVXCModifyPlan_SolutionMember(t *testing.T) {
 			(&vxcResource{}).ModifyPlan(ctx, req, &resp)
 			checkSolutionPlanError(t, tc, "VXC", &resp)
 		})
+	}
+}
+
+// importedVXC returns the state that an import of the VXC writes.
+func importedVXC(t *testing.T, ty vxcPartnerTestTypes, vxc *megaport.VXC) tftypes.Value {
+	t.Helper()
+	ctx := context.Background()
+	b := newVXCValueBuilder(t)
+	state := tfsdk.State{Schema: b.schema, Raw: objectWith(ty.obj, map[string]tftypes.Value{
+		"product_uid": tftypes.NewValue(tftypes.String, vxc.UID),
+	})}
+	var m vxcResourceModel
+	if diags := state.Get(ctx, &m); diags.HasError() {
+		t.Fatalf("reading the state: %v", diags.Errors())
+	}
+	if diags := m.fromAPIVXC(ctx, vxc, nil, nil); diags.HasError() {
+		t.Fatalf("fromAPIVXC errors: %v", diags.Errors())
+	}
+	if diags := state.Set(ctx, &m); diags.HasError() {
+		t.Fatalf("writing the state: %v", diags.Errors())
+	}
+	return state.Raw
+}
+
+// TestVXCPlan_ImportedSolutionMember plans an imported DCI member whose configuration matches the live VXC.
+// The plan must be empty: the Solution check refuses anything else, and the user has no change to undo.
+func TestVXCPlan_ImportedSolutionMember(t *testing.T) {
+	t.Parallel()
+	ty := newVXCPartnerTestTypes(context.Background(), t)
+	prior := importedVXC(t, ty, &megaport.VXC{
+		UID: "vxc-uid-1", Name: "vxc-one", RateLimit: 1000, ContractTermMonths: 12, ProvisioningStatus: "LIVE",
+		SolutionUID: testSolutionUID, SolutionType: megaport.SolutionTypeDCI,
+		AEndConfiguration: megaport.VXCEndConfiguration{UID: "port-a", VLAN: 100},
+		BEndConfiguration: megaport.VXCEndConfiguration{UID: "port-b", VLAN: 200},
+	})
+
+	end := func(uid string, vlan any) tftypes.Value {
+		return objectWith(ty.end, map[string]tftypes.Value{
+			"requested_product_uid": tftypes.NewValue(tftypes.String, uid),
+			"ordered_vlan":          tftypes.NewValue(tftypes.Number, vlan),
+		})
+	}
+	for _, tc := range []struct {
+		name         string
+		aVLAN, bVLAN any
+	}{
+		{"no VLANs in the configuration", nil, nil},
+		{"live VLANs in the configuration", 100, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config := ty.configVXC(1000, end("port-a", tc.aVLAN), end("port-b", tc.bVLAN), tftypes.NewValue(ty.partner, nil))
+			planned := planVXC(t, ty, prior, proposedNewState(prior, config), config)
+			if !planned.Equal(prior) {
+				diffs, _ := prior.Diff(planned)
+				t.Errorf("expected no changes, got %v", diffs)
+			}
+		})
+	}
+}
+
+// TestVXCPlan_UnrecordedSolutionStaysUnknown covers state from a provider version without solution_uid,
+// planned without a refresh. A known null would fail the apply once the API returns the Solution.
+func TestVXCPlan_UnrecordedSolutionStaysUnknown(t *testing.T) {
+	t.Parallel()
+	ty := newVXCPartnerTestTypes(context.Background(), t)
+	null := tftypes.NewValue(ty.partner, nil)
+	prior := ty.priorVXC(ty.priorEnd("port-uid-2", "port-two", "Location Two", 69), null)
+	config := ty.configVXC(300, ty.configEnd("port-uid-1"), ty.configEnd("port-uid-2"), null)
+
+	planned := planVXC(t, ty, prior, proposedNewState(prior, config), config)
+	for _, name := range []string{"solution_uid", "solution_type"} {
+		if v := plannedAt(t, planned, name); v.IsKnown() {
+			t.Errorf("expected %s unknown, got %s", name, v)
+		}
+	}
+}
+
+// TestFromAPIVXC_SolutionMemberRequestedUID checks that a member takes its current ports only where state has none.
+func TestFromAPIVXC_SolutionMemberRequestedUID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	end, diags := types.ObjectValueFrom(ctx, vxcEndConfigurationAttrs, &vxcEndConfigurationModel{RequestedProductUID: types.StringValue("configured")})
+	if diags.HasError() {
+		t.Fatalf("build end config: %v", diags.Errors())
+	}
+	m := vxcResourceModel{AEndConfiguration: end}
+	vxc := &megaport.VXC{
+		SolutionUID:       testSolutionUID,
+		AEndConfiguration: megaport.VXCEndConfiguration{UID: "port-a"},
+		BEndConfiguration: megaport.VXCEndConfiguration{UID: "port-b"},
+	}
+	if diags := m.fromAPIVXC(ctx, vxc, nil, nil); diags.HasError() {
+		t.Fatalf("fromAPIVXC errors: %v", diags.Errors())
+	}
+	for want, obj := range map[string]types.Object{"configured": m.AEndConfiguration, "port-b": m.BEndConfiguration} {
+		var got vxcEndConfigurationModel
+		if diags := obj.As(ctx, &got, basetypes.ObjectAsOptions{}); diags.HasError() {
+			t.Fatalf("decode end config: %v", diags.Errors())
+		}
+		if got.RequestedProductUID.ValueString() != want {
+			t.Errorf("expected requested_product_uid %q, got %s", want, got.RequestedProductUID)
+		}
 	}
 }

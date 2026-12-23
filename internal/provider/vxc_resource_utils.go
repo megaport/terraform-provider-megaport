@@ -136,8 +136,8 @@ func (orm *vxcResourceModel) fromAPIVXC(ctx context.Context, v *megaport.VXC, ta
 	var aEndInnerVLAN, bEndInnerVLAN *int64
 	var aEndVnicIndex, bEndVnicIndex *int64
 	var aEndRequestedProductUID, bEndRequestedProductUID string
-	// Neither end has a requested_product_uid until state or plan actually
-	// supplies one. An import supplies neither, so it stays null: recording
+	// Outside a Solution, neither end has a requested_product_uid until state
+	// or plan actually supplies one. An import supplies neither, so it stays null: recording
 	// the port the order landed on would pin a cloud end to it, because
 	// ModifyPlan holds a cloud end at the value state already carries. A
 	// managed refresh must not collapse this with a cloud end that legitimately
@@ -195,6 +195,17 @@ func (orm *vxcResourceModel) fromAPIVXC(ctx context.Context, v *megaport.VXC, ta
 		}
 	}
 
+	// Megaport refuses any change to a member of a Solution, so a null here would leave an imported member
+	// with a difference that no apply can clear. Only a read fills these: an apply must return what it planned.
+	fillFromLive := plan == nil && v.SolutionUID != ""
+	if fillFromLive && aEndOrderedVLAN == nil && v.AEndConfiguration.VLAN != 0 {
+		vlan := int64(v.AEndConfiguration.VLAN)
+		aEndOrderedVLAN = &vlan
+	}
+	if fillFromLive && aEndRequestedProductUIDNull && v.AEndConfiguration.UID != "" {
+		aEndRequestedProductUID = v.AEndConfiguration.UID
+		aEndRequestedProductUIDNull = false
+	}
 	aEndRequestedProductUIDValue := types.StringNull()
 	if !aEndRequestedProductUIDNull {
 		aEndRequestedProductUIDValue = types.StringValue(aEndRequestedProductUID)
@@ -288,6 +299,14 @@ func (orm *vxcResourceModel) fromAPIVXC(ctx context.Context, v *megaport.VXC, ta
 		}
 	}
 
+	if fillFromLive && bEndOrderedVLAN == nil && v.BEndConfiguration.VLAN != 0 {
+		vlan := int64(v.BEndConfiguration.VLAN)
+		bEndOrderedVLAN = &vlan
+	}
+	if fillFromLive && bEndRequestedProductUIDNull && v.BEndConfiguration.UID != "" {
+		bEndRequestedProductUID = v.BEndConfiguration.UID
+		bEndRequestedProductUIDNull = false
+	}
 	bEndRequestedProductUIDValue := types.StringNull()
 	if !bEndRequestedProductUIDNull {
 		bEndRequestedProductUIDValue = types.StringValue(bEndRequestedProductUID)
