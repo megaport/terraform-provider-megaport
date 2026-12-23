@@ -117,6 +117,7 @@ var (
 	_ resource.ResourceWithConfigure      = &vxcResource{}
 	_ resource.ResourceWithImportState    = &vxcResource{}
 	_ resource.ResourceWithValidateConfig = &vxcResource{}
+	_ resource.ResourceWithModifyPlan     = &vxcResource{}
 
 	vxcEndConfigurationAttrs = map[string]attr.Type{
 		"owner_uid":             types.StringType,
@@ -414,6 +415,9 @@ type vxcResourceModel struct {
 	CSPConnections types.List `tfsdk:"csp_connections"`
 
 	ResourceTags types.Map `tfsdk:"resource_tags"`
+
+	SolutionUID  types.String `tfsdk:"solution_uid"`
+	SolutionType types.String `tfsdk:"solution_type"`
 }
 
 type cspConnectionModel struct {
@@ -776,6 +780,8 @@ func (r *vxcResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 					int64planmodifier.UseStateForUnknown(),
 				},
 			},
+			"solution_uid":  solutionUIDSchemaAttribute("VXC"),
+			"solution_type": solutionTypeSchemaAttribute("VXC"),
 			"service_key": schema.StringAttribute{
 				Description: "The service key used when the VXC is ordered. The API never returns it, so an imported VXC has it null until the next apply records the value from the configuration. That apply only records the key in state: it does not send the key to Megaport, so set it to the key the live VXC was ordered with. Changing a key already in state replaces the VXC. A VXC imported with an earlier provider version plans a replace when the key is added: remove it from state and import it again first.",
 				Optional:    true,
@@ -3857,7 +3863,15 @@ func fromAPICSPConnectionInterfaces(ctx context.Context, interfaces []megaport.C
 	return interfaceList, apiDiags
 }
 
+// ModifyPlan reconciles the plan with the live VXC, then refuses, at plan time, any change to a VXC
+// that is a member of a Solution (such as a DCI), which Megaport would otherwise refuse at apply time.
+// The Solution check runs last so it compares the reconciled plan with the state.
 func (r *vxcResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	r.reconcilePlan(ctx, req, resp)
+	refuseSolutionMemberChange(ctx, "VXC", req, resp)
+}
+
+func (r *vxcResource) reconcilePlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Get current state
 	var plan, state vxcResourceModel
 	diags := diag.Diagnostics{}

@@ -233,6 +233,117 @@ func TestAccMegaportDCI_CostCentreRemoval(t *testing.T) {
 	})
 }
 
+// TestAccMegaportDCI_MemberRefused orders a DCI, imports its A-End Port into a megaport_port and its VXC into a megaport_vxc,
+// and checks that both show the DCI as their Solution. It checks that a change to them, and their removal from the configuration,
+// fail at plan time and cancel nothing. It then removes them from state with removed blocks, which the check allows,
+// so that the destroy cancels the DCI as a whole.
+func TestAccMegaportDCI_MemberRefused(t *testing.T) {
+	t.Parallel()
+	defer acquireAccTestSlot(t)()
+	locations := findVXCPortTestLocations(t, 2)
+	name := RandomTestName()
+	costCentre := RandomTestName()
+	dci := dciAccValues{name: name, costCentre: &costCentre, aEnd: locations[0], bEnd: locations[1], speed: 1000, term: 12}
+
+	// The names differ from the names of the DCI's members, so the plan after each import changes them.
+	members := dci.config() + fmt.Sprintf(`
+	resource "megaport_port" "member" {
+		product_name           = %q
+		port_speed             = 1000
+		location_id            = data.megaport_location.a_end.id
+		contract_term_months   = 12
+		marketplace_visibility = false
+	}
+	resource "megaport_vxc" "member" {
+		product_name         = %q
+		rate_limit           = 1000
+		contract_term_months = 12
+		a_end = {
+			requested_product_uid = megaport_dci.dci.a_end_port_uid
+		}
+		b_end = {
+			requested_product_uid = megaport_dci.dci.b_end_port_uid
+		}
+	}`, RandomTestName(), RandomTestName())
+	forgotten := dci.config() + `
+	removed {
+		from = megaport_port.member
+		lifecycle {
+			destroy = false
+		}
+	}
+	removed {
+		from = megaport_vxc.member
+		lifecycle {
+			destroy = false
+		}
+	}`
+	refused := regexp.MustCompile(`(?s)(Port belongs to a DCI.*VXC belongs to a DCI|VXC belongs to a DCI.*Port belongs to a DCI)`)
+
+	// importMember imports the member of the DCI that attr names, and checks that it shows the DCI as its Solution.
+	importMember := func(resourceName, attr string) resource.TestStep {
+		var dciUID, uid string
+		return resource.TestStep{
+			Config:             members,
+			ResourceName:       resourceName,
+			ImportState:        true,
+			ImportStatePersist: true,
+			ImportStateIdFunc: func(state *terraform.State) (string, error) {
+				rs, ok := state.RootModule().Resources[dciResourceName]
+				if !ok {
+					return "", fmt.Errorf("resource %s not found in state", dciResourceName)
+				}
+				dciUID = rs.Primary.Attributes["solution_uid"]
+				uid = rs.Primary.Attributes[attr]
+				return uid, nil
+			},
+			ImportStateCheck: func(states []*terraform.InstanceState) error {
+				for _, st := range states {
+					if st.Attributes["product_uid"] != uid {
+						continue
+					}
+					if got := st.Attributes["solution_uid"]; got != dciUID {
+						return fmt.Errorf("imported %s has solution_uid %q, want %q", resourceName, got, dciUID)
+					}
+					if got := st.Attributes["solution_type"]; got != megaport.SolutionTypeDCI {
+						return fmt.Errorf("imported %s has solution_type %q, want %q", resourceName, got, megaport.SolutionTypeDCI)
+					}
+					return nil
+				}
+				return fmt.Errorf("imported %s %s not among the %d states", resourceName, uid, len(states))
+			},
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckDCICanceled,
+		Steps: []resource.TestStep{
+			{
+				Config: dci.config(),
+				Check:  checkDCIHolds(name, costCentre),
+			},
+			importMember("megaport_port.member", "a_end_port_uid"),
+			importMember("megaport_vxc.member", "vxc_uid"),
+			// The configuration changes both members.
+			{
+				Config:      members,
+				ExpectError: refused,
+			},
+			// Leaving the members out of the configuration plans their deletion.
+			{
+				Config:      dci.config(),
+				ExpectError: refused,
+			},
+			// Removing the members from state calls no plan for them, so the check allows it, and nothing is canceled.
+			{
+				Config: forgotten,
+				Check:  checkDCIHolds(name, costCentre),
+			},
+		},
+	})
+}
+
 // checkDCIZonesMatchPorts fails when a diversity zone in state is not the zone its Port is in.
 // The state takes the zones from the DCI, so the Ports are read to check where they were ordered or placed.
 func checkDCIZonesMatchPorts() resource.TestCheckFunc {

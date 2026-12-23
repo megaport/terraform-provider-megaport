@@ -57,6 +57,8 @@ resource "megaport_port" "port" {
 - `product_uid` (String) The unique identifier for the resource.
 - `provisioning_status` (String) The provisioning status of the port. This field represents the current state (e.g., CONFIGURED, LIVE, DECOMMISSIONED) and may transition through multiple states during the port lifecycle. During import, this field will populate from the API and may show as changing from unknown to its actual value on first apply - this is expected behavior.
 - `resources` (Attributes) Resources attached to port. (see [below for nested schema](#nestedatt--resources))
+- `solution_type` (String) The type of the Solution this Port belongs to, such as DCI, or null when it belongs to none.
+- `solution_uid` (String) The UID of the Solution, such as a DCI, this Port belongs to, or null when it belongs to none. A Solution is managed as a whole, with the megaport_dci resource for a DCI: a plan that changes, replaces or deletes this Port fails while it belongs to one.
 - `terminate_date` (String) The date the port will be or was terminated. This value is set by the Megaport API when termination is scheduled or completed. During import, this field may show as changing from unknown to its actual value - this is expected behavior.
 - `usage_algorithm` (String) The usage algorithm for the product.
 - `virtual` (Boolean) Whether the product is virtual.

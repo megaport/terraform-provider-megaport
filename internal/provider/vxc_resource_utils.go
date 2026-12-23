@@ -109,6 +109,8 @@ func (orm *vxcResourceModel) fromAPIVXC(ctx context.Context, v *megaport.VXC, ta
 	orm.Locked = types.BoolValue(v.Locked)
 	orm.AdminLocked = types.BoolValue(v.AdminLocked)
 	orm.Cancelable = types.BoolValue(v.Cancelable)
+	orm.SolutionUID = stringOrNull(v.SolutionUID)
+	orm.SolutionType = stringOrNull(v.SolutionType)
 
 	if v.CreateDate != nil {
 		orm.CreateDate = types.StringValue(v.CreateDate.Format(time.RFC850))

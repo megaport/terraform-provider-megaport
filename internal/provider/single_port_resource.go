@@ -30,6 +30,7 @@ var (
 	_ resource.Resource                = &portResource{}
 	_ resource.ResourceWithConfigure   = &portResource{}
 	_ resource.ResourceWithImportState = &portResource{}
+	_ resource.ResourceWithModifyPlan  = &portResource{}
 
 	portResourcesAttrs = map[string]attr.Type{
 		"interface": types.ObjectType{}.WithAttributeTypes(portInterfaceAttrs),
@@ -43,8 +44,7 @@ var (
 
 // singlePortResourceModel maps the resource schema data.
 type singlePortResourceModel struct {
-	LastUpdated types.String `tfsdk:"last_updated"`
-
+	LastUpdated           types.String `tfsdk:"last_updated"`
 	UID                   types.String `tfsdk:"product_uid"`
 	ID                    types.Int64  `tfsdk:"product_id"`
 	Name                  types.String `tfsdk:"product_name"`
@@ -70,6 +70,8 @@ type singlePortResourceModel struct {
 	Cancelable            types.Bool   `tfsdk:"cancelable"`
 	DiversityZone         types.String `tfsdk:"diversity_zone"`
 	PromoCode             types.String `tfsdk:"promo_code"`
+	SolutionUID           types.String `tfsdk:"solution_uid"`
+	SolutionType          types.String `tfsdk:"solution_type"`
 
 	Resources types.Object `tfsdk:"resources"`
 
@@ -132,6 +134,8 @@ func (orm *singlePortResourceModel) fromAPIPort(ctx context.Context, p *megaport
 	orm.VXCAutoApproval = types.BoolValue(p.VXCAutoApproval)
 	orm.VXCPermitted = types.BoolValue(p.VXCPermitted)
 	orm.Virtual = types.BoolValue(p.Virtual)
+	orm.SolutionUID = stringOrNull(p.SolutionUID)
+	orm.SolutionType = stringOrNull(p.SolutionType)
 
 	resourcesModel := &portResourcesModel{}
 	interfaceObj, interfaceDiags := fromAPIPortInterface(ctx, &p.VXCResources.Interface)
@@ -333,6 +337,8 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
+			"solution_uid":  solutionUIDSchemaAttribute("Port"),
+			"solution_type": solutionTypeSchemaAttribute("Port"),
 			"resources": schema.SingleNestedAttribute{
 				Description: "Resources attached to port.",
 				Computed:    true,
@@ -671,6 +677,11 @@ func termChangePending(ctx context.Context, approvals megaport.OrderApprovalServ
 		return false
 	}
 	return len(resp.OrderApprovals) > 0
+}
+
+// ModifyPlan refuses, at plan time, any change to a Port that is a member of a Solution.
+func (r *portResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	refuseSolutionMemberChange(ctx, "Port", req, resp)
 }
 
 // Delete deletes the resource and removes the Terraform state on success.
